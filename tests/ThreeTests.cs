@@ -510,6 +510,15 @@ internal static class ThreeTests
             Check(latest!=GeminiUsage.ActivityStamp(root),"same generation with changed usage");
             Sql("UPDATE gen_metadata SET data=X'"+Hex(gen)+"';");
             Check(latest==GeminiUsage.ActivityStamp(root),"identical generation after rewrite");
+            byte[] legacy=Field(1,Field(4,Num(2,12)));
+            Sql("INSERT INTO gen_metadata VALUES(X'"+Hex(legacy)+"');");
+            string legacyStamp=GeminiUsage.ActivityStamp(root);
+            Sql("UPDATE ui_state SET n=2;PRAGMA wal_checkpoint(TRUNCATE);");
+            Check(legacyStamp!=latest && legacyStamp==GeminiUsage.ActivityStamp(root),
+                "legacy generation survives database maintenance");
+            Sql("INSERT INTO gen_metadata VALUES(X'"+Hex(legacy)+"');");
+            Check(legacyStamp!=GeminiUsage.ActivityStamp(root),"legacy generation appended");
+            Sql("DELETE FROM gen_metadata WHERE rowid>1;");
             // A truncated protobuf or oversized key must not read beyond a
             // SQLite blob, reuse a previous address or lose other valid rows.
             Sql("INSERT INTO gen_metadata VALUES(X'0AFF07');");
