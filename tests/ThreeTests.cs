@@ -501,6 +501,15 @@ internal static class ThreeTests
             var full=GeminiUsage.Read(today,root,empty);
             Check(full!=empty && full.Issues==0 && full.Days.Last()==20 && full.Records==1,"pending WAL commit detected");
             Check(GeminiUsage.Read(today,root,full)==full,"reuse populated database");
+            string latest=GeminiUsage.ActivityStamp(root);
+            Sql("CREATE TABLE ui_state(n INTEGER);INSERT INTO ui_state VALUES(1);");
+            Check(latest==GeminiUsage.ActivityStamp(root),"ignore unrelated desktop writes");
+            byte[] changed=Field(1,Field(19,System.Text.Encoding.ASCII.GetBytes("gemini-test"))
+                .Concat(Field(4,key.Concat(Num(2,11)).Concat(Num(3,9)).Concat(Num(5,3)).ToArray())).ToArray());
+            Sql("UPDATE gen_metadata SET data=X'"+Hex(changed)+"';");
+            Check(latest!=GeminiUsage.ActivityStamp(root),"same generation with changed usage");
+            Sql("UPDATE gen_metadata SET data=X'"+Hex(gen)+"';");
+            Check(latest==GeminiUsage.ActivityStamp(root),"identical generation after rewrite");
             // A truncated protobuf or oversized key must not read beyond a
             // SQLite blob, reuse a previous address or lose other valid rows.
             Sql("INSERT INTO gen_metadata VALUES(X'0AFF07');");

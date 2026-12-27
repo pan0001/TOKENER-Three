@@ -174,9 +174,28 @@ namespace TOKENER
             return Part("",32)+"|"+Part("-wal",32)+"|"+Part("-shm",48)+"|"+Part("-journal",8);
         }
 
-        // A stable in-memory activity hint for scheduled Google quota polls.
-        // Read only file metadata and the same short SQLite headers used by the
-        // token index. No transcript queries, account secrets or disk index.
+        // The desktop app writes unrelated session state, even while idle.
+        // Read only the newest generation's accounting fields. A WAL commit
+        // can change its counters in place without appending a new row.
+        static string LatestGeneration(string path)
+        {
+            IntPtr db=IntPtr.Zero;
+            try
+            {
+                if(sqlite3_open_v2(Utf(path),out db,1,IntPtr.Zero)!=0)throw new IOException();
+                foreach(var row in Rows(db,"SELECT data FROM gen_metadata ORDER BY rowid DESC LIMIT 1"))
+                {
+                    Wire stats=row.Part(1).Part(4);
+                    string id=stats.Part(7).Id;
+                    if(id.Length==0)return Stamp(path);
+                    return id+":"+stats.Number(2)+":"+stats.Number(3)+":"+stats.Number(4)+":"+stats.Number(5);
+                }
+                return "-";
+            }
+            finally { if(db!=IntPtr.Zero)sqlite3_close(db); }
+        }
+
+        // Hash the local hint in memory. No transcript queries or disk index.
         internal static string ActivityStamp(string home=null)
         {
             string root=home ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".gemini");
@@ -195,7 +214,7 @@ namespace TOKENER
                 {
                     if(!Guid.TryParse(Path.GetFileNameWithoutExtension(file.Name),out var id))continue;
                     if(!TokenSeries.Safe(file))return null;
-                    parts.Add(kind+":"+id+":"+Stamp(file.FullName));
+                    parts.Add(kind+":"+id+":"+LatestGeneration(file.FullName));
                 }
             }
             if(parts.Count==0)return null;
