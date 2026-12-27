@@ -224,6 +224,7 @@ namespace TOKENER
         void StoreCodex(QuotaSnapshot value)
         {
             if(savedUsage==null || value?.Source!="Codex" || value.Cached || value.Error!=null)return;
+            activity[0].Observe(DateTime.UtcNow,value.Primary,value.Secondary);
             var owner=value.CacheOwner??savedUsage[0].Owner;
             savedUsage.Store(0,value.UpdatedUtc,value.Primary,value.Secondary,owner);
         }

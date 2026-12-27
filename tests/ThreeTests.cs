@@ -321,6 +321,111 @@ namespace TOKENER
 
 internal static class ThreeTests
 {
+    [System.Runtime.InteropServices.DllImport("winsqlite3.dll",CallingConvention=System.Runtime.InteropServices.CallingConvention.Cdecl)]
+    static extern int sqlite3_open_v2(byte[] file,out IntPtr db,int flags,IntPtr vfs);
+    [System.Runtime.InteropServices.DllImport("winsqlite3.dll",CallingConvention=System.Runtime.InteropServices.CallingConvention.Cdecl)]
+    static extern int sqlite3_exec(IntPtr db,string sql,IntPtr callback,IntPtr data,IntPtr error);
+    [System.Runtime.InteropServices.DllImport("winsqlite3.dll",CallingConvention=System.Runtime.InteropServices.CallingConvention.Cdecl)]
+    static extern int sqlite3_close(IntPtr db);
+
+    static void TestIncremental(DateTime today,string sample,string result)
+    {
+        string root=Path.GetFullPath(Path.Combine(".dev","incremental-"+Guid.NewGuid().ToString("N")));
+        string dir=Path.Combine(root,"antigravity","conversations");
+        Directory.CreateDirectory(dir);
+        IntPtr db=IntPtr.Zero;
+        try
+        {
+            var a=new FileInfo(Path.Combine(root,"audit.jsonl"));
+            var b=new FileInfo(Path.Combine(root,"agent-test.jsonl"));
+            var files=new[]{a,b};
+            File.WriteAllText(a.FullName,result+"\n");
+            File.WriteAllText(b.FullName,sample.Replace("sample","other")+"\n");
+            var v=ClaudeTokenUsage.ReadFiles(today,files);
+            Check(v.Days.Last()==242 && v.Records==2 && v.Issues==0,"initial audit and assistant");
+            Check(v==ClaudeTokenUsage.ReadFiles(today,files,null,v),"reuse Claude");
+            File.AppendAllText(a.FullName,sample.Substring(0,sample.Length-6));
+            var partial=ClaudeTokenUsage.ReadFiles(today,files,null,v);
+            Check(partial.Days.Last()==242 && partial.Issues==0,"partial final line");
+            File.AppendAllText(a.FullName,sample.Substring(sample.Length-6));
+            var next=ClaudeTokenUsage.ReadFiles(today,files,null,partial);
+            Check(next.Records==2 && next.Days.Last()==242 && next.Output.Last()==14 &&
+                next.ClaudeFiles[b.FullName]==v.ClaudeFiles[b.FullName],"valid tail replaces audit, reuse second file");
+            File.AppendAllText(a.FullName,"\r\n"+sample.Replace("tokens\":7","tokens\":19")+"\r\n");
+            next=ClaudeTokenUsage.ReadFiles(today,files,null,next);
+            Check(next.Records==2 && next.Output.Last()==26,"streamed id max on append");
+            File.AppendAllText(b.FullName,sample+"\n");
+            next=ClaudeTokenUsage.ReadFiles(today,files,null,next);
+            Check(next.Records==2 && next.Output.Last()==26,"deduplicate across files");
+            File.WriteAllText(a.FullName,"{}\n");
+            next=ClaudeTokenUsage.ReadFiles(today,files,null,next);
+            Check(next.Records==2 && next.Output.Last()==14,"truncation removes stale rows");
+            File.WriteAllText(a.FullName,sample.Replace("sample","replacement")+"\n");
+            next=ClaudeTokenUsage.ReadFiles(today,files,null,next);
+            Check(next.Records==3 && next.Output.Last()==21,"longer replacement detected");
+            File.Delete(b.FullName);
+            next=ClaudeTokenUsage.ReadFiles(today,files,null,next);
+            Check(next.Records==1 && next.Output.Last()==7,"drop deleted file");
+            var shifted=ClaudeTokenUsage.ReadFiles(today.AddDays(1),files,null,next);
+            Check(shifted.Days.Last()==null && shifted.Days[TokenSeries.Length-2]==121,"midnight roll");
+
+            string path=Path.Combine(dir,Guid.NewGuid()+".db");
+            int rc=sqlite3_open_v2(System.Text.Encoding.UTF8.GetBytes(path+"\0"),out db,6,IntPtr.Zero);
+            Check(rc==0,"open test database");
+            void Sql(string sql)
+            {
+                if(sqlite3_exec(db,sql,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero)!=0)throw new Exception("test SQL failed");
+            }
+            Sql("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE steps(metadata BLOB); CREATE TABLE gen_metadata(data BLOB);");
+            var empty=GeminiUsage.Read(today,root);
+            Check(empty.Files==1 && empty.Issues==0 && empty.Records==0,"empty database");
+            Check(empty==GeminiUsage.Read(today,root,empty),"reuse unchanged WAL");
+            // A small protobuf fixture for a step and a Gemini generation.
+            byte[] Var(long n)
+            {
+                var buf=new System.Collections.Generic.List<byte>();
+                while(n>=128){buf.Add((byte)(128|(n&127)));n>>=7;}
+                buf.Add((byte)n);
+                return buf.ToArray();
+            }
+            byte[] Field(int id,byte[] value)=>Var(id*8+2).Concat(Var(value.Length)).Concat(value).ToArray();
+            byte[] Num(int id,long value)=>Var(id*8).Concat(Var(value)).ToArray();
+            string Hex(byte[] bytes)=>BitConverter.ToString(bytes).Replace("-","");
+            byte[] key=Field(7,new byte[]{65});
+            byte[] meta=Field(1,Num(1,DateTimeOffset.Now.ToUnixTimeSeconds())).Concat(Field(9,key)).ToArray();
+            byte[] counters=key.Concat(Num(2,11)).Concat(Num(3,6)).Concat(Num(5,3)).ToArray();
+            byte[] gen=Field(1,Field(19,System.Text.Encoding.ASCII.GetBytes("gemini-test")).Concat(Field(4,counters)).ToArray());
+            Sql("BEGIN;INSERT INTO steps VALUES(X'"+Hex(meta)+"');INSERT INTO gen_metadata VALUES(X'"+Hex(gen)+"');COMMIT;");
+            var full=GeminiUsage.Read(today,root,empty);
+            Check(full!=empty && full.Issues==0 && full.Days.Last()==20 && full.Records==1,"pending WAL commit detected");
+            Check(GeminiUsage.Read(today,root,full)==full,"reuse populated database");
+            Sql("DELETE FROM gen_metadata;PRAGMA wal_checkpoint(TRUNCATE);");
+            var cleared=GeminiUsage.Read(today,root,full);
+            Check(cleared!=full && cleared.Records==0 && cleared.Issues==0,"checkpoint and deletion");
+            Check(sqlite3_close(db)==0,"close writer");
+            db=IntPtr.Zero;
+            File.Delete(path);
+            Check(GeminiUsage.Read(today,root,cleared).Files==0,"drop missing database");
+        }
+        finally
+        {
+            if(db!=IntPtr.Zero)sqlite3_close(db);
+            Directory.Delete(root,true);
+        }
+        var now=DateTime.UtcNow;
+        var clock=new PollActivity();
+        var quota=new QuotaWindow{UsedPercent=18,ResetUtc=now.AddMinutes(1)};
+        clock.Observe(now,quota,null);
+        clock.Observe(now.AddMinutes(9),quota,null);
+        Check(!clock.Quiet(now.AddMinutes(9)) && clock.Quiet(now.AddMinutes(10)),"stable percentage backs off");
+        clock.Observe(now.AddMinutes(11),new QuotaWindow{UsedPercent=19},null);
+        Check(!clock.Quiet(now.AddMinutes(11)),"changed usage wakes provider");
+        Check(PollActivity.Seconds(1,true)==600 && PollActivity.Seconds(1,false)==180 &&
+            PollActivity.Seconds(2,true)==120 && PollActivity.Seconds(2,false)==30 &&
+            PollActivity.Seconds(0,true,30)==60 && PollActivity.Seconds(0,true,120)==120,"provider intervals");
+        Check(PollActivity.Due(now,600,new ServiceReading{Five=quota})==now.AddSeconds(62),"wake on quota reset");
+        Console.WriteLine("Incremental Claude, SQLite WAL, deduplication, rollover and idle polling verified.");
+    }
     static int checks;
     static void Check(bool ok,string name){if(!ok) throw new Exception(name); checks++;}
     [STAThread]
@@ -378,6 +483,7 @@ internal static class ThreeTests
             string testTime=DateTimeOffset.Now.ToString("o");
             string sample="{\"type\":\"assistant\",\"timestamp\":\""+testTime+"\",\"message\":{\"id\":\"sample\",\"content\":[{\"text\":\"not counted\"}],\"usage\":{\"input_tokens\":10,\"output_tokens\":7,\"cache_creation_input_tokens\":4,\"cache_read_input_tokens\":100}}}";
             string result="{\"type\":\"result\",\"timestamp\":\""+testTime+"\",\"uuid\":\"total\",\"usage\":{\"input_tokens\":100,\"output_tokens\":21}}";
+            TestIncremental(today,sample,result);
             var file=new FileInfo(".dev/audit.jsonl");
             File.WriteAllLines(file.FullName,new[]{sample,sample.Replace("tokens\":7","tokens\":8"),sample,result,sample.Replace("assistant","user")});
             var token=ClaudeTokenUsage.ReadFiles(today,new[]{file,file});

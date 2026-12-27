@@ -5,7 +5,6 @@ using System.IO;
 using System.Linq;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
-using System.Text;
 
 namespace TOKENER
 {
@@ -36,7 +35,7 @@ namespace TOKENER
             [DataMember(Name="message")] public Message Message { get; set; }
             [DataMember(Name="usage")] public Counts Usage { get; set; }
         }
-        sealed class Sample
+        internal sealed class Sample
         {
             public string Key;
             public DateTime Date;
@@ -72,18 +71,34 @@ namespace TOKENER
             catch(Exception){errors++;}
         }
 
-        static Sample Project(string line,DataContractJsonSerializer json,bool audit,bool requireDesktop,out bool summary)
+        static bool Has(byte[] bytes,int from,int n,string pattern)
         {
-            summary=false;
-            if(!line.Contains("\"usage\"") || (!line.Contains("\"assistant\"") && !(audit && line.Contains("\"result\""))))return null;
+            int last=n-pattern.Length;
+            for(int i=from;i<=last;i++)
+            {
+                if(bytes[i]!=34 || bytes[i+1]!=pattern[1])continue;
+                int j=2;
+                while(j<pattern.Length && bytes[i+j]==pattern[j])j++;
+                if(j==pattern.Length)return true;
+            }
+            return false;
+        }
+
+        static Sample Project(MemoryStream line,DataContractJsonSerializer json,bool audit,bool requireDesktop)
+        {
+            // Work directly on the UTF-8 line, avoiding a second full-size copy
+            // when deserializing a large message. Ignore unrelated JSONL rows.
+            var bytes=line.GetBuffer();
+            int n=(int)line.Length;
+            if(!Has(bytes,0,n,"\"usage\"") || (!Has(bytes,0,n,"\"assistant\"") && !(audit && Has(bytes,0,n,"\"result\""))))return null;
+            int offset=n>=3 && bytes[0]==239 && bytes[1]==187 && bytes[2]==191?3:0;
             Entry item;
-            using(var bytes=new MemoryStream(Encoding.UTF8.GetBytes(line)))
-                item=json.ReadObject(bytes) as Entry;
+            using(var input=new MemoryStream(bytes,offset,n-offset,false))item=json.ReadObject(input) as Entry;
             if(item==null || (item.Type!="assistant" && (!audit || item.Type!="result")))return null;
             // Desktop and the independently launched CLI share the projects
             // directory. An unmarked or CLI message does not prove Desktop usage.
             if(requireDesktop && item.EntryPoint!="claude-desktop")return null;
-            summary=item.Type=="result";
+            bool summary=item.Type=="result";
             if(!summary && item.Message?.Model=="<synthetic>")return null;
             var u=summary?item.Usage:item.Message?.Usage;
             if(u==null || (u.Input==null && u.Output==null) || u.Input<0 || u.Output<0 || u.Read<0 || u.Write<0)return null;
@@ -94,50 +109,172 @@ namespace TOKENER
                 Input=checked((u.Input??0)+(u.Write??0)),Output=u.Output??0,Cache=u.Read??0 };
         }
 
-        internal static TokenSeries ReadFiles(DateTime today,IEnumerable<FileInfo> files,ISet<string> projects=null)
+        // Only projected counters and file positions live in memory. Never retain
+        // a line, prompt or response. A missing file disappears from the next index.
+        internal sealed class LogIndex
+        {
+            internal long Length,Offset,Written,Created;
+            internal bool DesktopOnly,HasMessages,Invalid;
+            internal string Boundary;
+            internal Dictionary<string,Sample> Rows=new Dictionary<string,Sample>(StringComparer.Ordinal);
+            internal Sample Tail;
+            internal void Put(Sample row)
+            {
+                if(row==null)return;
+                bool summary=row.Key.StartsWith("r:",StringComparison.Ordinal);
+                if(summary && HasMessages)return;
+                if(!summary && !HasMessages){Rows.Clear();HasMessages=true;}
+                if(summary || !Rows.TryGetValue(row.Key,out var old) || row.Output>=old.Output)
+                    Rows[row.Key]=row;
+            }
+        }
+
+        // Check both ends of the old prefix before trusting an append. On a
+        // replacement, truncation or rewrite, rebuild just this file.
+        static string Boundary(FileStream file,long offset)
+        {
+            int start=(int)Math.Min(1024,offset);
+            int end=(int)Math.Min(1024,offset-start);
+            var probe=new byte[start+end];
+            file.Position=0;
+            if(file.Read(probe,0,start)!=start)throw new EndOfStreamException();
+            file.Position=offset-end;
+            if(file.Read(probe,start,end)!=end)throw new EndOfStreamException();
+            using(var hash=System.Security.Cryptography.SHA256.Create())
+                return Convert.ToBase64String(hash.ComputeHash(probe));
+        }
+
+        static LogIndex Scan(FileInfo file,bool desktop,LogIndex prior,DataContractJsonSerializer json,
+            byte[] chunk,MemoryStream line,ref int issues)
+        {
+            bool audit=file.Name=="audit.jsonl";
+            using(var input=new FileStream(file.FullName,FileMode.Open,FileAccess.Read,
+                FileShare.ReadWrite|FileShare.Delete,4096,FileOptions.SequentialScan))
+            {
+                long size=input.Length;
+                var log=new LogIndex{Length=size,Written=file.LastWriteTimeUtc.Ticks,
+                    Created=file.CreationTimeUtc.Ticks,DesktopOnly=desktop};
+                if(prior!=null && size>prior.Length && desktop==prior.DesktopOnly &&
+                    prior.Created==log.Created && prior.Boundary==Boundary(input,prior.Offset))
+                {
+                    log.Offset=prior.Offset;
+                    log.HasMessages=prior.HasMessages;
+                    log.Rows=new Dictionary<string,Sample>(prior.Rows,StringComparer.Ordinal);
+                }
+                input.Position=log.Offset;
+                line.SetLength(0);
+                const int limit=8*1024*1024;
+                bool overflow=false,hasType=false,hasUsage=false;
+                // Preserve the original 8 MiB limit. Large tool output and
+                // uploads without accounting fields are not parser errors.
+                var join=new byte[22];
+                int carry=0;
+                void CheckLarge(byte[] bytes,int from,int count)
+                {
+                    void Check(byte[] part,int start,int end)
+                    {
+                        hasType=hasType || Has(part,start,end,"\"assistant\"") ||
+                            (audit && Has(part,start,end,"\"result\""));
+                        hasUsage=hasUsage || Has(part,start,end,"\"usage\"");
+                    }
+                    if(carry!=0)
+                    {
+                        int take=Math.Min(count,11);
+                        Buffer.BlockCopy(bytes,from,join,carry,take);
+                        Check(join,0,carry+take);
+                    }
+                    Check(bytes,from,from+count);
+                    carry=Math.Min(count,11);
+                    Buffer.BlockCopy(bytes,from+count-carry,join,0,carry);
+                }
+                int before=issues;
+                while(input.Position<size)
+                {
+                    int n=input.Read(chunk,0,(int)Math.Min(size-input.Position,chunk.Length));
+                    if(n==0)throw new EndOfStreamException();
+                    for(int p=0;p<n;)
+                    {
+                        int nl=Array.IndexOf(chunk,(byte)10,p,n-p);
+                        int len=(nl<0?n:nl)-p;
+                        if(!overflow && line.Length+len>limit)
+                        {
+                            overflow=true;
+                            CheckLarge(line.GetBuffer(),0,(int)line.Length);
+                        }
+                        if(overflow)CheckLarge(chunk,p,len);
+                        else line.Write(chunk,p,len);
+                        if(nl<0)break;
+                        if(overflow){if(hasType && hasUsage)issues++;}
+                        else try {log.Put(Project(line,json,audit,desktop));}
+                        catch(Exception){issues++;}
+                        p=nl+1;
+                        log.Offset=input.Position-n+p;
+                        line.SetLength(0);
+                        carry=0;
+                        overflow=hasType=hasUsage=false;
+                    }
+                }
+                // A writer may stop in the middle of a JSON object or UTF-8
+                // character. Count a valid final row provisionally, then replay
+                // from its first byte when more data arrives.
+                if(overflow){if(hasType && hasUsage)issues++;}
+                else if(line.Length!=0)
+                {
+                    try {log.Tail=Project(line,json,audit,desktop);}
+                    catch(System.Runtime.Serialization.SerializationException){/* incomplete tail */}
+                    catch(System.Xml.XmlException){/* incomplete tail */}
+                }
+                log.Invalid=before!=issues;
+                log.Boundary=Boundary(input,log.Offset);
+                return log;
+            }
+        }
+
+        internal static TokenSeries ReadFiles(DateTime today,IEnumerable<FileInfo> files,ISet<string> projects=null,
+            TokenSeries previous=null)
         {
             var data=new TokenSeries(today);
-            var seen=new Dictionary<string,Sample>(StringComparer.Ordinal);
+            var logs=data.ClaudeFiles=new Dictionary<string,LogIndex>(StringComparer.OrdinalIgnoreCase);
+            var old=previous?.ClaudeFiles;
+            bool unchanged=old!=null && previous.End==today.Date && previous.Issues==0;
             var json=new DataContractJsonSerializer(typeof(Entry));
+            byte[] chunk=null;
+            using(var line=new MemoryStream())
             foreach(var file in files)
+            try
             {
-                if(!TokenSeries.Safe(file) || file.LastWriteTime.Date<today.AddDays(1-TokenSeries.Length))continue;
-                try
+                file.Refresh();
+                string key=file.FullName;
+                if(!TokenSeries.Safe(file) || file.LastWriteTime.Date<today.AddDays(1-TokenSeries.Length) ||
+                    logs.ContainsKey(key))continue;
+                bool desktop=projects?.Contains(key)==true;
+                LogIndex prior=null;
+                old?.TryGetValue(key,out prior);
+                if(prior!=null && prior.Invalid)prior=null;
+                if(prior!=null && prior.DesktopOnly==desktop && prior.Length==file.Length &&
+                    prior.Written==file.LastWriteTimeUtc.Ticks && prior.Created==file.CreationTimeUtc.Ticks)
                 {
-                    bool audit=file.Name=="audit.jsonl",hasRows=false;
-                    bool requireDesktop=projects?.Contains(file.FullName)==true;
-                    var summaries=new List<Sample>();
-                    data.Files++;
-                    using(var stream=new FileStream(file.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete,
-                        32768,FileOptions.SequentialScan))
-                    using(var reader=new StreamReader(stream,Encoding.UTF8))
-                    {
-                        string line;
-                        while((line=reader.ReadLine())!=null)
-                        {
-                            if(line.Length>8*1024*1024)
-                            {
-                                if(line.Contains("\"usage\"") && (line.Contains("\"assistant\"") ||
-                                    (audit && line.Contains("\"result\""))))data.Issues++;
-                                continue;
-                            }
-                            try
-                            {
-                                var row=Project(line,json,audit,requireDesktop,out bool summary);
-                                if(row==null)continue;
-                                if(summary){summaries.Add(row);continue;}
-                                hasRows=true;
-                                // A streamed reply can have multiple fragments with one message id.
-                                if(!seen.TryGetValue(row.Key,out var prior) || prior.Output<=row.Output)
-                                    seen[row.Key]=row;
-                            }
-                            catch(Exception){data.Issues++;}
-                        }
-                    }
-                    // A result can contain the same assistant steps already counted.
-                    if(!hasRows)foreach(var s in summaries)seen[s.Key]=s;
+                    logs[key]=prior;
+                    continue;
                 }
-                catch(Exception){data.Issues++;}
+                unchanged=false;
+                if(chunk==null)chunk=new byte[65536];
+                logs[key]=Scan(file,desktop,prior,json,chunk,line,ref data.Issues);
+            }
+            catch(Exception){data.Issues++;}
+            if(unchanged && data.Issues==0 && old.Count==logs.Count)return previous;
+            data.Files=logs.Count;
+            var seen=new Dictionary<string,Sample>(StringComparer.Ordinal);
+            void Add(Sample row)
+            {
+                if(row.Key.StartsWith("r:",StringComparison.Ordinal) ||
+                    !seen.TryGetValue(row.Key,out var prior) || row.Output>=prior.Output)seen[row.Key]=row;
+            }
+            foreach(var log in logs.Values)
+            {
+                bool tailMessage=log.Tail?.Key.StartsWith("m:",StringComparison.Ordinal)==true;
+                if(log.HasMessages || !tailMessage)foreach(var row in log.Rows.Values)Add(row);
+                if(log.Tail!=null && (tailMessage || !log.HasMessages))Add(log.Tail);
             }
             foreach(var row in seen.Values)data.Add(row.Date,row.Input,row.Output,row.Cache);
             return data;
@@ -164,15 +301,8 @@ namespace TOKENER
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"Claude")})
             foreach(var source in new[]{"claude-code-sessions","local-agent-mode-sessions"})
                 Append(Path.Combine(root,source),4,true);
-            // Reuse unchanged aggregates without repeatedly decoding all log lines.
-            // Keep the signature in memory only. No paths or transcript content.
-            files=files.Where(f=>f.LastWriteTime.Date>=today.Date.AddDays(1-TokenSeries.Length))
-                .OrderBy(f=>f.FullName,StringComparer.OrdinalIgnoreCase).ToList();
-            string stamp=string.Join("|",files.Select(f=>f.FullName.GetHashCode()+":"+f.Length+":"+f.LastWriteTimeUtc.Ticks));
-            if(errors==0 && previous?.End==today.Date && previous.Issues==0 && previous.FileStamp==stamp)
-                return previous;
-            var data=ReadFiles(today,files,projects);
-            data.FileStamp=stamp;
+            var data=ReadFiles(today,files.OrderBy(f=>f.FullName,StringComparer.OrdinalIgnoreCase),
+                projects,errors==0?previous:null);
             data.Issues+=errors;
             return data;
         }

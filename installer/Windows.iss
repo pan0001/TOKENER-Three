@@ -301,10 +301,31 @@ begin
   end;
 end;
 
+// Compress only this install's verified CLI. A system-wide agy.exe and
+// custom versions are never modified. WOF is optional on unsupported volumes.
+procedure CompactGoogle;
+var
+  Tool: String;
+  Code: Integer;
+begin
+  Tool := ExpandConstant('{app}\tools\agy.exe');
+  if not FileExists(Tool) or (ExpandConstant('{param:COMPACT|1}') = '0') then Exit;
+  try
+    if CompareText(GetSHA256OfFile(Tool), '{#AgySHA}') <> 0 then Exit;
+    if Exec(ExpandConstant('{sys}\compact.exe'), '/C /EXE:XPRESS8K /A /Q "' + Tool + '"',
+        ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0) then
+      Log('Requested Windows executable compression for the dedicated Google CLI.')
+    else Log('Windows compression unavailable. Keeping the official CLI.');
+  except
+    Log('Optional Google CLI compression skipped.');
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Command: String;
 begin
+  if CurStep = ssPostInstall then CompactGoogle;
   if (CurStep = ssPostInstall) and Registered then begin
     if InstallStartup then begin
       if not RegQueryStringValue(HKCU, RunKey, RunName, Command) or StartupIsOurs or

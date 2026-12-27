@@ -9,11 +9,62 @@ using System.Windows.Shapes;
 
 namespace TOKENER
 {
+    // Each service slows down independently. A manual request, changed
+    // reading, open panel, budget alert or focus session restores its cadence.
+    internal sealed class PollActivity
+    {
+        DateTime lastActive;
+        double? first,second;
+        internal void Touch(DateTime now){lastActive=now;}
+        internal void Observe(DateTime now,QuotaWindow primary,QuotaWindow weekly)
+        {
+            if(first!=primary?.UsedPercent || second!=weekly?.UsedPercent)Touch(now);
+            first=primary?.UsedPercent;
+            second=weekly?.UsedPercent;
+        }
+        internal bool Quiet(DateTime now)
+        {
+            if(lastActive==default(DateTime) || lastActive>now)Touch(now);
+            return (now-lastActive).TotalMinutes>=10;
+        }
+        internal static int Seconds(int index,bool idle,int interval=30)
+        {
+            if(index==1)return idle?600:180;
+            if(index==2)return idle?120:30;
+            return idle?Math.Min(interval*2,120):interval;
+        }
+        internal static DateTime Due(DateTime now,int seconds,ServiceReading row)
+        {
+            var next=now.AddSeconds(seconds);
+            foreach(var q in new[]{row.Five,row.Week})
+                if(q?.ResetUtc>now && q.ResetUtc.Value.AddSeconds(2)<next)
+                    next=q.ResetUtc.Value.AddSeconds(2);
+            return next;
+        }
+    }
+
     internal sealed partial class Meter
     {
         ServiceReading google=new ServiceReading(), claude=new ServiceReading();
         bool readingGoogle,readingClaude,manualClaude;
         DateTime nextGoogle,nextClaude,lastGoogle;
+        readonly PollActivity[] activity={new PollActivity(),new PollActivity(),new PollActivity()};
+        DateTime googleNormal,claudeNormal;
+        bool Quiet(int index,DateTime now)
+        {
+            if((panel.IsVisible && !prefs.Presenting && tokenSource==index) || planners[index].Active!=null ||
+                (HasGoals(index) && prefs.For(index).GoalAlerts))
+                activity[index].Touch(now);
+            return activity[index].Quiet(now);
+        }
+        int CodexSeconds()
+        {
+            bool idle=Quiet(0,DateTime.UtcNow);
+            if(panel.IsVisible && tokenSource==0 && !settings && page!=View.CoffeePage && !prefs.Presenting)
+                return Math.Min(15,Interval);
+            return PollActivity.Seconds(0,idle && data?.HasWindows==true && !data.Cached,Interval);
+        }
+        DateTime checkActivity;
         static readonly Brush Orange=Ink("#F4804C");
         internal static readonly Brush[] GoogleColors={Ink("#4285F4"),Ink("#EA4335"),Ink("#FBBC05"),Ink("#34A853")};
         static Brush Ink(string hex)
@@ -78,6 +129,7 @@ namespace TOKENER
         {
             FetchLocalTokens(true);
             var now=DateTime.UtcNow;
+            foreach(var service in activity)service.Touch(now);
             if((now-lastGoogle).TotalSeconds>=10) nextGoogle=now;
             manualClaude=true;
             nextClaude=now;
@@ -86,6 +138,12 @@ namespace TOKENER
         }
         void PollOthers(DateTime now)
         {
+            if(now>=checkActivity || checkActivity>now.AddSeconds(2))
+            {
+                checkActivity=now.AddSeconds(1);
+                if(!Quiet(1,now) && googleNormal!=default(DateTime) && googleNormal<nextGoogle)nextGoogle=googleNormal;
+                if(!Quiet(2,now) && claudeNormal!=default(DateTime) && claudeNormal<nextClaude)nextClaude=claudeNormal;
+            }
             if(now>=nextGoogle && !readingGoogle) FetchOther(true,now);
             if(now>=nextClaude && !readingClaude) FetchOther(false,now);
         }
@@ -99,19 +157,23 @@ namespace TOKENER
                 !dialogOpen && (request || (!panel.IsVisible && !popup.IsVisible));
             var reading=await Task.Run(()=>ag ? OtherQuotas.ReadGoogle() : OtherQuotas.ReadClaude(automatic,request));
             if(badge.Dispatcher.HasShutdownStarted || badge.Dispatcher.HasShutdownFinished) return;
+            now=DateTime.UtcNow;
+            int service=ag?1:2;
+            bool valid=reading.State==ReadingState.Ok;
+            if(valid)activity[service].Observe(now,reading.Five,reading.Week);
+            int seconds=PollActivity.Seconds(service,Quiet(service,now));
             if(ag)
             {
                 readingGoogle=false;
                 google=ResolveQuota(1,reading,DateTime.UtcNow);
-                nextGoogle=DateTime.UtcNow.AddMinutes(reading.State==ReadingState.Ok ? 3 : 5);
-                foreach(var value in new[]{google.Five,google.Week})
-                    if(value?.ResetUtc!=null && value.ResetUtc.Value.AddSeconds(2)<nextGoogle)
-                        nextGoogle=value.ResetUtc.Value.AddSeconds(2);
+                googleNormal=now.AddSeconds(valid?180:300);
+                nextGoogle=PollActivity.Due(now,valid?seconds:300,google);
             }
             else
             {
                 readingClaude=false;
-                nextClaude=manualClaude ? DateTime.UtcNow : DateTime.UtcNow.AddSeconds(30);
+                claudeNormal=now.AddSeconds(30);
+                nextClaude=manualClaude?now:PollActivity.Due(now,seconds,reading);
                 FetchLocalTokens(request,true);
                 if((claude.FromPanel || claude.Snapshot) && !reading.FromPanel && reading.At<=claude.At &&
                     DateTime.UtcNow-claude.At<TimeSpan.FromMinutes(35) && claude.Current!=null)

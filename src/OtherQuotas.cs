@@ -101,6 +101,10 @@ namespace TOKENER
                     RedirectStandardOutput=true,RedirectStandardError=true,RedirectStandardInput=true,
                     StandardOutputEncoding=Encoding.UTF8
                 };
+                // This is a short-lived, quota-only Go process. Leave user
+                // overrides intact and never change the desktop environment.
+                if(start.EnvironmentVariables["GOMAXPROCS"]==null)start.EnvironmentVariables["GOMAXPROCS"]="2";
+                if(start.EnvironmentVariables["GOMEMLIMIT"]==null)start.EnvironmentVariables["GOMEMLIMIT"]="128MiB";
                 using(var proc=Process.Start(start))
                 {
                     proc.StandardInput.Close();

@@ -14,7 +14,8 @@ namespace TOKENER
         internal readonly long[] Input=new long[Length], Output=new long[Length], Cache=new long[Length];
         internal readonly DateTime End;
         internal int Files,Issues,Records;
-        internal string FileStamp;
+        internal Dictionary<string,ClaudeTokenUsage.LogIndex> ClaudeFiles;
+        internal Dictionary<string,GeminiUsage.Database> GoogleFiles;
         internal TokenSeries(DateTime today) { End=today.Date; }
         internal void Add(DateTime when,long input,long output,long cached)
         {
@@ -129,10 +130,49 @@ namespace TOKENER
             internal string Name => stop==start || stop-start>160 ? "" : Encoding.UTF8.GetString(buffer,start,stop-start);
             internal string Id => stop==start || stop-start>160 ? "" : Convert.ToBase64String(buffer,start,stop-start);
         }
-        internal static TokenSeries Read(DateTime today,string home=null)
+        internal sealed class Generation
+        {
+            internal string Id;
+            internal DateTime Date;
+            internal long Input,Output,Cache;
+        }
+        internal sealed class Database
+        {
+            internal string Stamp;
+            internal readonly List<Generation> Rows=new List<Generation>();
+        }
+
+        // A SQLite writer can keep a fixed-size WAL open for a long time.
+        // Include the change counter, WAL generation and shared WAL-index header
+        // so a commit can invalidate the entry even before mtime is updated.
+        static string Stamp(string path)
+        {
+            string Part(string suffix,int header)
+            {
+                var f=new FileInfo(path+suffix);
+                if(!f.Exists)return "-";
+                if(!TokenSeries.Safe(f))throw new IOException();
+                var buf=new byte[header];
+                using(var stream=new FileStream(f.FullName,FileMode.Open,FileAccess.Read,
+                    FileShare.ReadWrite|FileShare.Delete,1))
+                {
+                    int n=stream.Read(buf,0,header);
+                    // Even a reader updates SHM lock metadata. Only the WAL
+                    // index header changes with commits, not with reader locks.
+                    long written=suffix=="-shm"?0:f.LastWriteTimeUtc.Ticks;
+                    return f.CreationTimeUtc.Ticks+":"+written+":"+stream.Length+":"+
+                        Convert.ToBase64String(buf,0,n);
+                }
+            }
+            return Part("",32)+"|"+Part("-wal",32)+"|"+Part("-shm",48)+"|"+Part("-journal",8);
+        }
+
+        internal static TokenSeries Read(DateTime today,string home=null,TokenSeries previous=null)
         {
             var result=new TokenSeries(today);
-            var seen=new HashSet<string>(StringComparer.Ordinal);
+            var index=result.GoogleFiles=new Dictionary<string,Database>(StringComparer.OrdinalIgnoreCase);
+            var old=previous?.GoogleFiles;
+            bool unchanged=old!=null && previous.End==today.Date && previous.Issues==0;
             string root=home ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".gemini");
             foreach(string kind in new[]{"antigravity","antigravity-cli"})
             try
@@ -140,13 +180,22 @@ namespace TOKENER
                 var dir=new DirectoryInfo(Path.Combine(root,kind,"conversations"));
                 foreach(var file in TokenSeries.Under(dir,"*.db"))
                 {
-                    if(!Guid.TryParse(file.Name.Substring(0,file.Name.Length-3),out _)) continue;
+                    if(!Guid.TryParse(Path.GetFileNameWithoutExtension(file.Name),out _)) continue;
                     IntPtr db=IntPtr.Zero;
                     try
                     {
+                        string key=file.FullName,stamp=Stamp(key);
+                        if(old!=null && old.TryGetValue(key,out var cached) && cached.Stamp==stamp)
+                        {
+                            index[key]=cached;
+                            continue;
+                        }
+                        unchanged=false;
+                        var entry=new Database();
+                        int issues=result.Issues;
                         // SQLITE_OPEN_READONLY. An unavailable database never becomes a zero day.
                         if(sqlite3_open_v2(Utf(file.FullName),out db,1,IntPtr.Zero)!=0) throw new IOException();
-                        result.Files++;
+                        Rows(db,"BEGIN").Count();
                         var stamps=new Dictionary<string,DateTime>();
                         foreach(var row in Rows(db,"SELECT metadata FROM steps WHERE metadata IS NOT NULL"))
                         {
@@ -164,19 +213,32 @@ namespace TOKENER
                             Wire stats=gen.Part(4);
                             string id=stats.Part(7).Id;
                             if(id.Length==0 || !stamps.TryGetValue(id,out DateTime time)){result.Issues++; continue;}
-                            if(!seen.Add(id))continue;
                             long input=stats.Number(2),output=stats.Number(3),write=stats.Number(4),cache=stats.Number(5);
                             // Output already includes thinking. Fields 9 and 10 split
                             // the total into reasoning and visible output, never add both again.
                             if(input==0 && output==0 && write==0 && cache==0){result.Issues++; continue;}
-                            result.Add(time,checked(input+write),output,cache);
+                            entry.Rows.Add(new Generation{Id=id,Date=time,Input=checked(input+write),Output=output,Cache=cache});
                         }
+                        // Closing a read-only WAL connection can remove temporary
+                        // -shm and -wal files it created. Compare after close.
+                        if(sqlite3_close(db)!=0)throw new IOException();
+                        db=IntPtr.Zero;
+                        // Only reuse a consistent snapshot; changed or incomplete
+                        // reads get retried, even if the next poll is manual.
+                        if(result.Issues==issues && stamp==Stamp(key))entry.Stamp=stamp;
+                        index[key]=entry;
                     }
                     catch(Exception){result.Issues++;}
                     finally{if(db!=IntPtr.Zero)sqlite3_close(db);}
                 }
             }
             catch(Exception){result.Issues++;}
+            if(unchanged && result.Issues==0 && old.Count==index.Count)return previous;
+            result.Files=index.Count;
+            var seen=new HashSet<string>(StringComparer.Ordinal);
+            foreach(var db in index.Values)
+                foreach(var row in db.Rows)
+                    if(seen.Add(row.Id))result.Add(row.Date,row.Input,row.Output,row.Cache);
             return result;
         }
     }

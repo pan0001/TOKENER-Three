@@ -2,25 +2,25 @@
 
 在 Windows 11 任务栏上用三个独立圆环查看 **Codex、Antigravity 中的 Gemini 和 Claude 桌面版** 的剩余额度。点击任意圆环，可以看该服务的周期额度、重置时间和 Token 用量。断线时会标明缓存时间，恢复连接后自动更新。
 
-**[下载 Windows 11 x64 一键安装包](https://github.com/pan0001/TOKENER-Three/releases/download/v3.5.6.4/TOKENER-Three-3.5.6.4-Setup-x64.exe)**　·　[版本说明](https://github.com/pan0001/TOKENER-Three/releases/tag/v3.5.6.4)　·　[SHA-256 校验文件](https://github.com/pan0001/TOKENER-Three/releases/download/v3.5.6.4/TOKENER-Three-3.5.6.4-Setup-x64.exe.sha256)
+**[下载 Windows 11 x64 一键安装包](https://github.com/pan0001/TOKENER-Three/releases/download/v3.5.6.5/TOKENER-Three-3.5.6.5-Setup-x64.exe)**　·　[版本说明](https://github.com/pan0001/TOKENER-Three/releases/tag/v3.5.6.5)　·　[SHA-256 校验文件](https://github.com/pan0001/TOKENER-Three/releases/download/v3.5.6.5/TOKENER-Three-3.5.6.5-Setup-x64.exe.sha256)
 
 这是基于 [Pengluxin/TOKENER](https://github.com/Pengluxin/TOKENER/tree/e4a2f8013244400ae9e4ba058f3bc709922134104974ee63afcbbc3c59760af7/01-Repository) 的独立社区版本，保留上游 [MIT 许可](LICENSE)。三环版与原版共用偏好设置和隐私选择，一次运行其中一个版本。安装时可以保留原版。
 
 ## Windows 一键安装
 
-当前版本为 3.5.6.4，安装包约 25 MB。无需预装原版 TOKENER、Git 或编译器。
+当前版本为 3.5.6.5，安装包约 25 MB。无需预装原版 TOKENER、Git 或编译器。
 
 双击安装包，点「立即安装」。默认安装到当前用户的 `%LOCALAPPDATA%\Programs\TOKENER-Three`，建立开始菜单快捷方式并运行。首次安装默认随 Windows 登录启动，可以取消勾选。升级沿用已有的启动选择、偏好和缓存。运行中的 TOKENER 会先退出，原版程序文件保留。首次使用仍需确认应用内的协议。安装包不包含任何个人登录状态，需在本机登录相应的客户端。
 
 - Codex 使用本机已登录的 Codex 应用或 CLI。Claude 使用独立的 Claude 桌面版。
 - Gemini 优先复用安装目录 `tools\agy.exe` 或本机 `%LOCALAPPDATA%\agy\bin\agy.exe`。缺少时默认从 Google 下载 [Antigravity CLI](https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli) 1.6.4 的 Windows x64 版本，约 320 MB，核对 SHA-256 后安装到三环版专用目录。取消勾选或下载失败时仍可安装主程序，之后可再次运行安装包补齐。
-- 离线部署也可以把同一版本的官方 `agy.exe` 放在安装包旁。安装器只会复制校验值与指定版本一致的文件。CLI 不随 Git 仓库或发布包分发。
+- 离线部署也可以把同一版本的官方 `agy.exe` 放在安装包旁。安装器只会复制校验值与指定版本一致的文件。CLI 不随 Git 仓库或发布包分发。安装器会尝试用 Windows XPRESS8K 透明压缩安装目录内经校验的这份 CLI，减少实际磁盘占用。文件大小和下载量不变。不支持压缩时照常安装，已有的系统 CLI 不受影响。
 - 在 Windows「设置 → 应用 → 已安装的应用」中卸载「TOKENER 三环版」。卸载保留偏好和用量缓存。关闭后可手动移除不再需要的缓存。
 
 安装包未使用代码签名证书。可将下列命令的结果与同一发布页的 `.sha256` 文件比对。
 
 ~~~powershell
-Get-FileHash -Algorithm SHA256 .\TOKENER-Three-3.5.6.4-Setup-x64.exe
+Get-FileHash -Algorithm SHA256 .\TOKENER-Three-3.5.6.5-Setup-x64.exe
 ~~~
 
 ## 使用
@@ -30,10 +30,16 @@ Get-FileHash -Algorithm SHA256 .\TOKENER-Three-3.5.6.4-Setup-x64.exe
 | 圆环 | 数据 | 读取方式 |
 | --- | --- | --- |
 | 青色左环 | Codex | 原版 Codex App Server 接口 |
-| Google 四色中环 | Antigravity 中的 Gemini Models | 官方 agy usage --json，每 3 分钟更新，跳过 Claude 和 GPT 共享组 |
-| 橙色右环 | 独立 Claude 桌面版 | 每 30 秒读取桌面版本机套餐统计，缺少新数据时可自动查看托盘 |
+| Google 四色中环 | Antigravity 中的 Gemini Models | 官方 agy usage --json，活跃时每 3 分钟更新，跳过 Claude 和 GPT 共享组 |
+| 橙色右环 | 独立 Claude 桌面版 | 活跃时每 30 秒读取桌面版本机套餐统计，缺少新数据时可自动查看托盘 |
 
 每个环默认显示该服务剩余百分比最低的有效周期。右键单个环，在任务栏设置中可为该服务单选短周期或每周。实心进度表示剩余，底色表示已用。虚线和「—」表示没有有效数据。已用 0% 会显示剩余 100%。估算值只在详情显示。
+
+## 后台刷新
+
+各服务独立计时。连续 10 分钟未看到用量变化且没有查看该服务面板后，Gemini 的成功查询间隔延长到 10 分钟，Claude 本地额度检查间隔延长到 2 分钟，Codex 有有效在线读数时将所选间隔加倍，最长 2 分钟。打开对应面板、手动刷新或检测到用量变化后恢复正常频率。开启对应服务的预算提醒并设置预算，或进行专注计时，也会保持正常频率。已知额度重置时间优先。Google 查询子进程默认使用两个 Go 逻辑处理器和 128 MiB 的 Go 运行时软内存目标，沿用已有的用户环境变量，实际进程内存可能高于这个目标。
+
+Claude 桌面版的用量统计在本次运行中按文件记录读取进度，追加日志时只解析新增内容和未完成的末行，检查文件边界、截断、替换和删除。Gemini 按会话数据库复用计数，检测 WAL 提交和检查点。增量索引仅在内存中保存，不另存原文。重启、跨日或重新启用统计后，首次查询可能需要重建索引。断线时仍可显示此前加密保存的每日汇总。
 
 ## 切换服务
 
@@ -57,7 +63,7 @@ Get-FileHash -Algorithm SHA256 .\TOKENER-Three-3.5.6.4-Setup-x64.exe
 - Codex 沿用在线用量查询并保留已有预算。
 - Antigravity 通过 Windows 自带的 SQLite 只读打开本机 Antigravity 和 CLI 的会话数据库，从 gen_metadata 取 Gemini 计数，通过 steps.metadata 匹配时间。按响应 ID 去重。跳过共享组和无时间的记录。输出已含思考 Token。
 - Claude 统计本机 Claude 桌面版明确上报的 Token 数。在与命令行共用的 projects 文件夹中只计入 entrypoint 为 claude-desktop 的记录，排除独立 CLI 和无标记消息。此外可读取桌面版专用的 Claude Code 和 Cowork 会话日志。按消息 ID 去重，流式片段只取最大输出的记录。audit.jsonl 缺失可用的 assistant 记录时尝试 result 汇总。仅保留计数所需字段。未提供真实 Token 数的普通聊天不会被换算或估计。仅代表本机可核实的会话，不包含所有设备和网页端的完整用量。
-- 两项本地统计以当前 Windows 用户的记录为范围，可包含多个已登录过的账户。按本地日期汇总输入（含缓存写入）、输出和缓存读取。统计包含缓存读取，不能当作计费用量。界面显示三项拆分，悬停可看精确值。打开 Antigravity 面板时会查询其 Token 记录。已设预算并开启预算提醒时，还会在后台检查对应服务的用量。启用 Claude 托盘刷新时，每分钟左右自动检查一次本机桌面版 Token 记录，文件未变化时复用内存统计。悬停显示本机今日用量，点击圆环查看趋势。关闭托盘刷新和预算提醒后，只在打开对应面板时查询桌面版用量。关闭「Token 曲线与数据分析」会关闭这些统计。
+- 两项本地统计以当前 Windows 用户的记录为范围，可包含多个已登录过的账户。按本地日期汇总输入（含缓存写入）、输出和缓存读取。统计包含缓存读取，不能当作计费用量。界面显示三项拆分，悬停可看精确值。打开 Antigravity 面板时会查询其 Token 记录。已设预算并开启预算提醒时，还会在后台检查对应服务的用量。启用 Claude 托盘刷新时，活跃时约每分钟、空闲时约每两分钟检查一次本机桌面版 Token 记录，文件未变化时复用内存统计。悬停显示本机今日用量，点击圆环查看趋势。关闭托盘刷新和预算提醒后，只在打开对应面板时查询桌面版用量。关闭「Token 曲线与数据分析」会关闭这些统计。
 - 本地格式可能随客户端版本变化。本机缺失的文件、其他设备的会话或无法识别的记录可能导致统计不完整。程序不会把日志、聊天内容或统计发送到第三方，导出只包含日期和每日合计。
 
 ## Claude 读数
@@ -98,7 +104,7 @@ Get-FileHash -Algorithm SHA256 .\TOKENER-Three-3.5.6.4-Setup-x64.exe
 
 脚本在临时目录准备 Inno Setup 6.7.3，校验工具包和编译器签名，也可以用 `-ISCC` 指定已安装的编译器。测试使用独立的临时安装目录、快捷方式和注册表项，验证安装、保留设置的升级、卸载和正式包离线提取。正式包与 SHA-256 校验文件输出到 `dist`。发布时将安装包和校验文件一同添加到 GitHub Release。临时编译目录路径会输出到终端。
 
-无人值守部署可传 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`，可选 `/GOOGLE=0` 跳过 Google 组件，`/LAUNCH=0` 不在安装后启动。只提取文件时传 `/PORTABLE=1 /DIR="独立目录的绝对路径"`，此模式不改启动项、不注册卸载、不创建快捷方式。应用运行后仍按当前 Windows 用户保存设置和缓存。
+无人值守部署可传 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`，可选 `/GOOGLE=0` 跳过 Google 组件，`/COMPACT=0` 跳过组件压缩，`/LAUNCH=0` 不在安装后启动。只提取文件时传 `/PORTABLE=1 /DIR="独立目录的绝对路径"`，此模式不改启动项、不注册卸载、不创建快捷方式。应用运行后仍按当前 Windows 用户保存设置和缓存。
 
 ## 恢复原版
 
