@@ -82,7 +82,7 @@
  [assembly: AssemblyDescription("TOKENER 任务栏用量工具")]
  [assembly: AssemblyVersion("3.5.6.0")]
 -[assembly: AssemblyFileVersion("3.5.6.0")]
-+[assembly: AssemblyFileVersion("3.5.6.3")]
++[assembly: AssemblyFileVersion("3.5.6.4")]
  
  namespace TOKENER
  {
@@ -195,15 +195,16 @@
                      P<Button>("Defaults").Content = look ? Ui.T("恢复默认外观","Reset style") : Ui.T("恢复默认显示","Reset display");
                      P<StackPanel>("GeneralOptions").ShowPart(tab.Name == "TabGeneral");
                      int next=tabs.Children.IndexOf(tab);
-@@ -201,6 +211,7 @@
+@@ -201,6 +211,8 @@
                  toggle.Click += (s,e) => {
                      if (toggle.IsChecked == true) prefs.Hidden.Remove(key);
                      else if (prefs.Shows(key)) prefs.Hidden.Add(key);
++                    if(key=="Tokens" && !prefs.Shows("Tokens"))savedUsage?.ClearTokens();
 +                    if(key=="ClaudeTray" && toggle.IsChecked==true){ClaudeTray.Paused=false;nextClaude=DateTime.UtcNow;}
                      SaveOptions();
                  };
              }
-@@ -244,7 +255,7 @@
+@@ -244,7 +256,7 @@
              SetupShortcuts();
              SetupPet();
              SetupOptions("Format", prefs.Format, i => prefs.Format = i);
@@ -212,7 +213,7 @@
              SetupOptions("Delay", prefs.SyncRate, i => prefs.SyncRate = i);
              SetupOptions("Languages",prefs.English ? 1 : 0,i=>SwitchLanguage(i==1));
              var animations=P<CheckBox>("AnimateUI");
-@@ -275,7 +286,7 @@
+@@ -275,7 +287,7 @@
              // window. Restore the preferred frame on open, independent of the data.
              panel.MaxHeight=workHeight;
              panel.Width=ContentWidth+92;
@@ -221,7 +222,7 @@
              P<Canvas>("Plot").Height=Ui.En ? 107 : workHeight<540 ? 100 : 116;
          }
  
-@@ -287,7 +298,7 @@
+@@ -287,7 +299,7 @@
              panel.Language=badge.Language=popup.Language=readingTip.Popup.Language=language;
              P<TextBlock>("Version").Text=Ui.T("版本 ","v")+Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
              P<Button>("PlannerSecondary").Width=Ui.En ? 136 : 112;
@@ -230,7 +231,7 @@
          }
  
          Action validateAlerts;
-@@ -364,27 +375,21 @@
+@@ -364,27 +376,21 @@
              SetupOptions("Direction",prefs.Counterclockwise ? 1 : 0,i=>prefs.Counterclockwise=i==1);
          }
  
@@ -262,7 +263,7 @@
              string key=plan.ToLowerInvariant();
              bool workspace=key.Contains("business") || key.Contains("enterprise") || key=="team" || key.StartsWith("edu") || key=="ent26";
              bool basic=key=="free" || key=="go";
-@@ -396,7 +401,7 @@
+@@ -396,7 +402,7 @@
              string a=QuotaRow.Duration(single,p!=null ? 1 : 2,false);
              string b=QuotaRow.Duration(s,2,false);
              P<TextBlock>("LookKind").Text=dual ? a+" · "+b :
@@ -271,7 +272,7 @@
                  credits ? (amount ? Ui.T("点数余额","Credit balance") : Ui.En ? Ui.Display(data.Credits)+" credits" : "点数"+data.Credits) :
                  data?.NeedsLogin==true ? Ui.T("登录后自动匹配","Sign in to detect your plan") : Ui.T("暂无额度数据","Quota unavailable");
              var quick=P<UniformGrid>("QuickView");
-@@ -404,15 +409,15 @@
+@@ -404,15 +410,15 @@
              P<RadioButton>("QuickAll").Content=showMode ? Ui.T("双周期","Both") : Ui.T("圆环和数字","Rings & numbers");
              P<RadioButton>("QuickFirst").Content=showMode ? a : Ui.T("仅圆环","Rings only");
              P<RadioButton>("QuickSecond").Content=showMode ? b : Ui.T("仅数字","Numbers only");
@@ -291,7 +292,7 @@
              P<CheckBox>("QuickCredits").ShowPart(amount);
              P<CheckBox>("QuickCredits").Content=has ? Ui.T("悬停提示显示具体余额","Credit balance on hover") : Ui.T("任务栏显示具体余额","Credit balance on taskbar");
              P<CheckBox>("QuickCredits").IsChecked=!prefs.MaskBalance;
-@@ -427,19 +432,18 @@
+@@ -427,19 +433,18 @@
              P<TextBlock>("PaletteTitle").Text=has ? (prefs.Format==2 ? Ui.T("进度条与图表配色","Bar and chart colors") : Ui.T("圆环与图表配色","Ring and chart colors")) : Ui.T("图表配色","Chart colors");
              for (int i=1;i<=2;i++)
              {
@@ -320,7 +321,7 @@
          readonly Window popup = Visuals.Load<Window>("Alert.xaml");
          DateTime hideAt;
          bool preview;
-@@ -450,7 +454,7 @@
+@@ -450,7 +455,7 @@
              QuotaWindow.WarningPercent = a.Red;
              Taskbar.Prepare(popup,true);
              popup.Find<Button>("DismissAlert").Click += (s,e) => alertMotion.Hide(popup);
@@ -329,7 +330,7 @@
              P<Button>("TryAlert").Click += (s,e) => ShowAlert(Ui.En ? "5-hour quota · "+a.Levels[1]+"% left. Resets at "+DateTime.Now.AddMinutes(50).ToString("HH:mm") :
                  "5 小时额度剩余 " + a.Levels[1] +
                  "%，" + DateTime.Now.AddMinutes(50).ToString("HH:mm") + " 重置",true);
-@@ -547,10 +551,13 @@
+@@ -547,10 +552,13 @@
              panel.IsVisibleChanged += (s,e) => { if (!panel.IsVisible) { Commit(); Populate(); } };
          }
  
@@ -344,7 +345,7 @@
              popup.Find<TextBlock>("Heading").Text = sample ? Ui.T("TOKENER 提醒 · 预览","TOKENER alert · Preview") : Ui.T("TOKENER 提醒","TOKENER alert");
              popup.Find<TextBlock>("AlertMessage").Text = message;
              hideAt = DateTime.UtcNow.AddSeconds(8);
-@@ -560,16 +567,7 @@
+@@ -560,16 +568,7 @@
              pet?.AvoidWindows(panel,popup);
          }
  
@@ -362,7 +363,7 @@
  
          void SetupOptions(string name, int selected, Action<int> change)
          {
-@@ -577,6 +575,7 @@
+@@ -577,6 +576,7 @@
              ((RadioButton)options.Children[selected]).IsChecked = true;
              foreach (RadioButton item in options.Children)
                  item.Checked += (s,e) => {
@@ -370,7 +371,7 @@
                      change(options.Children.IndexOf(item));
                      SaveOptions();
                  };
-@@ -622,7 +621,7 @@
+@@ -622,7 +622,7 @@
          internal Tray CreateTray()
          {
              void Dispatch(Action action) => panel.Dispatcher.BeginInvoke(action);
@@ -379,7 +380,21 @@
                  ()=>Dispatch(()=>Open(true)),()=>Dispatch(()=>{
                      var option=P<CheckBox>("OptBadge");
                      option.IsChecked=!prefs.Shows("Badge");
-@@ -653,6 +652,7 @@
+@@ -634,6 +634,7 @@
+ 
+         public void Start(bool open)
+         {
++            LoadUsage(new UsageCache(UsageCache.FileName));
+             tray=CreateTray();
+             tray.Show();
+             Render();
+@@ -648,11 +649,13 @@
+                 watcher?.Dispose();
+                 QuotaReader.Updated -= OnNotice;
+                 QuotaReader.AccountChanged -= AccountChanged;
++                savedUsage?.Flush();
+                 QuotaReader.Stop();
+             };
              Motion.Enabled=prefs.Animations;
              ConfigureSessions();
              clock.Start();
@@ -387,7 +402,15 @@
              petStarted=true;
              SyncPet();
              Refresh();
-@@ -765,6 +765,7 @@
+@@ -669,6 +672,7 @@
+                 if (update.Resets == null && (update.Plan == null || data?.Plan == update.Plan))
+                     update.Resets = data?.Resets;
+                 data = update;
++                StoreCodex(update);
+                 CheckAlerts();
+                 failures = 0;
+                 retryAt = DateTime.MinValue;
+@@ -765,6 +769,7 @@
          void Tick()
          {
              var now = DateTime.UtcNow;
@@ -395,23 +418,28 @@
              if (popup.IsVisible && (now >= hideAt || (!preview && Muted(now))))
                  alertMotion.Hide(popup);
              if (QuotaReader.AllowSessions && now>=retryWatcher && (watcher==null || Interlocked.Exchange(ref watcherFailed,0)!=0))
-@@ -773,6 +774,7 @@
+@@ -772,7 +777,9 @@
+             if (now>=nextInboxTick || nextInboxTick>now.AddSeconds(2))
              {
                  nextInboxTick=new DateTime(now.Ticks-now.Ticks%TimeSpan.TicksPerSecond,DateTimeKind.Utc).AddSeconds(1);
++                ExpireSaved(now);
                  readingTip.Tick();
 +                FetchLocalTokens();
                  TickPlanner(now);
                  TickReplay(now);
                  if (inbox.ExpireUndo(now)) DrawInbox();
-@@ -782,6 +784,7 @@
+@@ -782,8 +789,10 @@
              if (calendarDay!=DateTime.Today)
              {
                  calendarDay=DateTime.Today;
 +                ClearLocalTokens();
                  ResetStats();
                  weekEnd=calendarDay;
++                RestoreDays();
                  Render();
-@@ -799,8 +802,9 @@
+                 DrawWeek();
+                 FetchWeek(true);
+@@ -799,8 +808,9 @@
              if (now >= nextUi && panel.IsVisible && page==View.Details)
              {
                  nextUi = new DateTime(now.Ticks - now.Ticks % TimeSpan.TicksPerSecond, DateTimeKind.Utc).AddSeconds(1);
@@ -423,7 +451,7 @@
              }
              var age = now - lastPoll;
              bool reset = QuotaRow.Expired(data?.Primary) || QuotaRow.Expired(data?.Secondary);
-@@ -840,7 +844,7 @@
+@@ -840,7 +850,7 @@
              Motion.Top(P<ScrollViewer>(preferences ? "SettingsScroll" : "DetailScroll"));
              // Quota and history share a single connection. Start the account check
              // before navigation can request history for the previous reading.
@@ -432,7 +460,7 @@
              ChangePage(preferences);
              if (!panel.IsVisible || panelMotion.Closing)
              {
-@@ -848,6 +852,7 @@
+@@ -848,6 +858,7 @@
                  if (page==View.Details) Motion.Reveal(P<Canvas>("Plot"));
              }
              if (readingStats && !busy) FetchWeek();
@@ -440,12 +468,67 @@
              panel.UpdateLayout();
              placement.PlacePanel(panel);
              pet?.AvoidWindows(panel,popup);
-@@ -949,19 +954,19 @@
+@@ -900,10 +911,12 @@
+                 if (revision!=accountRevision) return;
+                 if ((!QuotaReader.AllowSessions || requireOnline) && result.Source=="本地记录")
+                     result=new QuotaSnapshot { Error="无法在线获取额度，请稍后重试。" };
+-                if (DifferentOwner(accountScope,result))
++                bool ownerChanged=savedUsage?[0].Owner!=null && result.CacheOwner!=null &&
++                    savedUsage[0].Owner!=result.CacheOwner;
++                if (ownerChanged || DifferentOwner(accountScope,result))
+                 {
+                     requireOnline=true;
+-                    if (accountScope!=null || data!=null && !data.NeedsLogin)
++                    if (ownerChanged || accountScope!=null || week!=null || data!=null && !data.NeedsLogin)
+                     {
+                         ForgetAccount();
+                         before=null;
+@@ -914,7 +927,11 @@
+                     accountScope=result.Scope;
+                     requireOnline=false;
+                     verifiedUtc=DateTime.UtcNow;
+-                    if (data == before || result.UpdatedUtc >= data.UpdatedUtc) data = result;
++                    if (data == before || data==null || result.UpdatedUtc >= data.UpdatedUtc)
++                    {
++                        data=result;
++                        StoreCodex(result);
++                    }
+                     else if (data != null && data.Plan == result.Plan) data.Resets = result.Resets;
+                     failures = 0;
+                     retryAt = DateTime.MinValue;
+@@ -926,13 +943,22 @@
+                     retryAt = DateTime.UtcNow.AddSeconds(Math.Min(300, 10 * (1 << failures)));
+                     if (result.Source == "本地记录" && before?.UpdatedUtc > result.UpdatedUtc)
+                         before.Source = "本地记录";
+-                    else data = result;
+-                }
+-            }
+-            catch (Exception) { data = new QuotaSnapshot { Error = "读取失败，请稍后重试。" }; }
++                    else
++                    {
++                        if(result.Authoritative)savedUsage?.Store(0,default(DateTime),null,null,savedUsage[0].Owner);
++                        data=CodexFallback(result);
++                    }
++                }
++            }
++            catch (Exception) { data = CodexFallback(new QuotaSnapshot { Error = "读取失败，请稍后重试。" }); }
+             finally
+             {
+                 busy = false;
++                if(!CanShowStats && week!=null && data?.NeedsLogin!=true && prefs.Shows("Tokens"))
++                {
++                    weekError=cachedDays[0]=true;
++                    if(tokenSource==0)DrawWeek();
++                }
+                 CheckAlerts();
+                 lastPoll = verifyAccount && requireOnline ? DateTime.MinValue : DateTime.UtcNow;
+                 P<Button>("Refresh").IsEnabled = true;
+@@ -949,52 +975,47 @@
          async void FetchWeek(bool force = false)
          {
              if (!CanShowStats || loadingWeek || busy ||
 -                (!BackgroundStats && (!panel.IsVisible || !readingStats))) return;
-+                (!BackgroundStats && (tokenSource!=0 || !panel.IsVisible || !readingStats))) return;
++                (!BackgroundStats && !cachedDays[0] && !verifyCache && (tokenSource!=0 || !panel.IsVisible || !readingStats))) return;
              DateTime day = DateTime.Today;
              if (!force && day == weekEnd && (DateTime.UtcNow-weekChecked).TotalSeconds < 10) return;
              int generation = weekGeneration;
@@ -463,11 +546,20 @@
              if (generation!=weekGeneration || day!=DateTime.Today || scope!=data?.Scope)
              {
                  FetchWeek();
-@@ -974,27 +979,20 @@
+                 return;
+             }
+             weekChecked = DateTime.UtcNow;
+-            weekError = result == null;
++            weekError = result == null || (!result.Any(n=>n.HasValue) && week?.Any(n=>n.HasValue)==true);
++            cachedDays[0]=weekError && week!=null;
+             bool firstPlot=week==null;
+             if (!weekError)
              {
                  week=result;
-                 statsSuccess=weekChecked;
+-                statsSuccess=weekChecked;
 -                if (AnyGoal && prefs.GoalAlerts && clock.IsEnabled) Notify(goalAlerts.Observe(CurrentBudget()));
++                statsSuccess=dayStamps[0]=weekChecked;
++                savedUsage?.StoreDays(0,statsSuccess,weekEnd,week);
 +                CheckBudget(0);
              }
              if (WantsMonth || AnyGoal || page==View.BudgetPage || page==View.SyncPage) Render();
@@ -488,14 +580,22 @@
          {
 +            var data=DetailQuota;
              var info = data?.Source == "本地记录" ? null : data?.Resets;
-             bool ready=data!=null && !data.NeedsLogin && data.Error==null;
+-            bool ready=data!=null && !data.NeedsLogin && data.Error==null;
++            bool ready=data!=null && !data.Cached && !data.NeedsLogin && data.Error==null;
              bool plan=prefs.Shows("Planner") && (ready || planner.Active!=null || planner.Watching || planner.History.Count>0);
 -            bool cards=prefs.Shows("Cards") && ready;
 +            bool cards=tokenSource==0 && prefs.Shows("Cards") && ready;
              var open=P<Button>("OpenPlanner");
              var show=P<Button>("ShowCards");
              open.ShowPart(plan);
-@@ -1073,16 +1071,18 @@
+@@ -1067,22 +1088,25 @@
+         {
+             if (prefs.Presenting)
+             {
+-                if (!CanShowStats && (weekEnd!=default(DateTime) || week!=null)) ResetStats();
++                if ((!prefs.Shows("Tokens") || data?.NeedsLogin==true) && (weekEnd!=default(DateTime) || week!=null)) ResetStats();
+                 UpdateTray();
+                 return;
              }
              if (page==View.SyncPage) DrawSync();
              if (viewingCards && data?.NeedsLogin == true) { ChangePage(false); return; }
@@ -506,10 +606,11 @@
              RenderReplay(DateTime.UtcNow);
 -            if (!CanShowStats)
 -            {
-+            if (!CanShowStats && (weekEnd!=default(DateTime) || week!=null)) ResetStats();
++            if ((!prefs.Shows("Tokens") || data?.NeedsLogin==true) && (weekEnd!=default(DateTime) || week!=null)) ResetStats();
 +            if (!prefs.Shows("Tokens"))
 +            {
 +                ClearLocalTokens();
++                savedUsage?.ClearTokens();
                  if (analyzing) { ChangePage(false); return; }
 -                if (weekEnd!=default(DateTime) || week!=null) ResetStats();
                  P<Border>("UsageCard").ShowPart(false);
@@ -518,7 +619,14 @@
  
              QuotaWindow p = data?.Primary, s = data?.Secondary;
              bool windows = p != null || s != null;
-@@ -1100,7 +1100,7 @@
+@@ -1094,13 +1118,13 @@
+             var barS = both && prefs.Mode == 1 ? null : s;
+             var only = barP ?? barS;
+             bool pair = barP != null && barS != null;
+-            bool monthly=WantsMonth && !local && data.Error==null && !data.NeedsLogin;
++            bool monthly=WantsMonth && !local && !data.Cached && data.Error==null && !data.NeedsLogin;
+             bool customMonth=monthly && prefs.MonthlyGoal>0;
+             MonthEstimate estimate=null;
              if (monthly && weekEnd==DateTime.Today && !weekError)
              {
                  if (!customMonth) estimate=MonthEstimate.Calculate(week,weekEnd);
@@ -527,7 +635,7 @@
                      estimate=new MonthEstimate{ Budget=prefs.MonthlyGoal,Spent=spent };
              }
              var budget=estimate==null ? null : new QuotaWindow { UsedPercent=estimate.Used, Minutes=43200 };
-@@ -1108,50 +1108,10 @@
+@@ -1108,50 +1132,10 @@
              var outer=pair ? p : weeklyOnly ? null : only;
              var inner=monthly ? budget : pair ? s : weeklyOnly ? only : null;
              ObservePet(outer,inner,monthly);
@@ -580,7 +688,16 @@
              string WindowLine(QuotaWindow value,int n,bool times)
              {
                  string line="\n"+QuotaRow.Duration(value,n,false)+Ui.T("剩余  ","  ")+QuotaRow.Percent(value,false);
-@@ -1169,13 +1129,20 @@
+@@ -1161,6 +1145,8 @@
+             string Periods(bool times) => Ui.T("剩余额度","Quota left")+(barP==null ? "" : WindowLine(barP,1,times))+
+                 (barS==null ? "" : WindowLine(barS,2,times));
+             string notes="";
++            for(int i=0;i<3;i++)if(CachedQuota(i))
++                notes+="\n"+ShortName(i)+" · "+SavedAt(SnapshotFor(i).UpdatedUtc);
+             string monthNote=monthly ? (customMonth ? Ui.T("\n本月个人预算剩余 ","\nMonthly budget left ") : Ui.T("\n本月估算剩余 ","\nMonthly estimate left "))+QuotaRow.Percent(budget,false)+Ui.T("（非官方）"," (unofficial)") : "";
+             if (masked && (!windows || prefs.Shows("Credits"))) notes +=Ui.T("\n点数已隐藏","\nCredit balance hidden");
+             else if (credits && (!windows || prefs.Shows("Credits"))) notes += Ui.T("\n点数  ","\nCredits  ") + Ui.Display(data.Credits);
+@@ -1169,13 +1155,20 @@
              string timestamp = ok ? data.UpdatedUtc.ToLocalTime().ToString(
                  data.UpdatedUtc.ToLocalTime().Date == DateTime.Today ? "HH:mm:ss" : "M/d HH:mm") : "";
              if (local) notes += Ui.T("\n本地记录  ","\nLocal reading  ") + timestamp;
@@ -592,7 +709,7 @@
 +            if(claude.Snapshot) notes+="\n"+Ui.T("* Claude 为截图读数，非实时 · ","* Claude screenshot · ")+claude.At.ToLocalTime().ToString("HH:mm");
 +            else if(claude.FromTray && claude.Current!=null) notes+="\n"+Ui.T("Claude 桌面版同步 · ","Claude Desktop sync · ")+claude.At.ToLocalTime().ToString("HH:mm");
 +            else if(claude.FromPanel) notes+="\n"+Ui.T("Claude 用量页 · ","Claude usage page · ")+claude.At.ToLocalTime().ToString("HH:mm");
-+            if(ClaudeToday is long daily)
++            if(!cachedDays[2] && ClaudeToday is long daily)
 +                notes+="\n"+Ui.T("Claude 桌面版今日 · ","Claude Desktop today · ")+TokenChart.Exact(daily)+Ui.T("（含缓存）"," (incl. cache)");
 +            string summary=ServiceSummary(limiting)+"\nCodex · "+Periods(prefs.Shows("Time"))+monthNote+notes;
              if (!Equals(AutomationProperties.GetName(surface), summary)) AutomationProperties.SetName(surface,summary);
@@ -606,7 +723,7 @@
                  surface.ToolTip=readingTip.Popup;
              }
              else
-@@ -1184,21 +1151,53 @@
+@@ -1184,21 +1177,53 @@
                  surface.ToolTip=tips ? summary : null;
              }
              // NotifyIcon accepts at most 63 characters. Preserve both readings there.
@@ -629,7 +746,7 @@
 +            if(tokenSource!=0)
 +            {
 +                customMonth=Options.MonthlyGoal>0;
-+                monthly=prefs.Shows("Month") && CanViewActive && !both && (p!=null || s!=null);
++                monthly=!data.Cached && prefs.Shows("Month") && CanViewActive && !both && (p!=null || s!=null);
 +                estimate=null;
 +                if(monthly && !ActiveError && ActiveEnd==DateTime.Today)
 +                {
@@ -663,7 +780,7 @@
              P<Button>("Usage").ShowPart(showUsage);
              P<Button>("SyncDetails").ShowPart(prefs.Shows("Status"));
              P<Grid>("Footer").ShowPart(prefs.Shows("Status") || showUsage);
-@@ -1213,18 +1212,25 @@
+@@ -1213,18 +1238,30 @@
              bool compact=CompactOverview;
              first.Configure(prefs,compact);
              second.Configure(prefs,compact);
@@ -689,10 +806,24 @@
 +                    timestamp+Ui.T(" 已更新"," synced") : ActiveReading.Status(tokenSource==2);
 +                status.ToolTip=ActiveTitle+Ui.T(" · 查看同步状态"," · Sync details");
 +            }
++            if(data?.Cached==true)
++            {
++                status.Text=ActiveBusy ? Ui.T("正在同步…","Syncing…") : Ui.T("等待自动重试","Retry pending");
++                status.ToolTip=Ui.T("显示上次成功同步的额度，会自动重试。","Showing the last successful quota sync. Retrying automatically.");
++            }
              P<TextBlock>("ModeTitle").ShowPart(both);
              P<Border>("ModeGroup").ShowPart(both);
              P<RadioButton>("Mode1").Content = QuotaRow.Duration(p, 1, false);
-@@ -1244,7 +1250,7 @@
+@@ -1232,7 +1269,7 @@
+             P<RadioButton>("Mode1").IsEnabled = !ok || p != null;
+             P<RadioButton>("Mode2").IsEnabled = !ok || s != null;
+             P<System.Windows.Shapes.Ellipse>("StatusDot").Fill=Visuals.Brush(
+-                !ok || local ? "Muted" : "Ok");
++                !ok || local || data?.Cached==true ? "Muted" : "Ok");
+             if (page==View.Details) DrawInbox();
+             DrawGoals();
+             Highlight();
+@@ -1244,7 +1281,7 @@
              box.ShowPart(enabled);
              var option=P<CheckBox>("OptMonth");
              option.IsEnabled=prefs.Shows("Tokens");
@@ -701,7 +832,7 @@
              if (!enabled) return;
  
              P<TextBlock>("MonthTitle").Text=custom ? Ui.T("本月个人预算剩余","Monthly budget left") : Ui.T("本月 Token 预算（估算）","Estimated monthly token budget");
-@@ -1262,8 +1268,8 @@
+@@ -1262,8 +1299,8 @@
              var note=P<TextBlock>("MonthInfo");
              if (estimate==null)
              {
@@ -712,7 +843,7 @@
                      custom ? Ui.T("本月记录不完整，暂时无法计算预算剩余量。","Incomplete monthly records. Remaining budget unavailable.") :
                      Ui.T("本月需有记录，且过去 28 天内至少有一天使用过 Token（不含今天）。","Requires data this month and some token usage in the past 28 full days.");
              }
-@@ -1279,24 +1285,6 @@
+@@ -1279,24 +1316,6 @@
          }
  
          static readonly DoubleCollection PendingDashes = new DoubleCollection { 1, 1 };
@@ -737,7 +868,7 @@
          internal static void PaintArc(System.Windows.Shapes.Path path,double fraction)
          {
              var shape=(Tuple<double,bool>)path.Tag;
-@@ -1320,21 +1308,5 @@
+@@ -1320,21 +1339,5 @@
              path.Data = arc;
          }
  
@@ -1557,16 +1688,73 @@
              }
 --- a/src/Quota.cs
 +++ b/src/Quota.cs
-@@ -51,6 +51,8 @@
+@@ -41,6 +41,8 @@
+     {
+         // Ephemeral process-local identity. Never included in preferences, exports or diagnostics.
+         internal string Scope;
++        internal bool Cached,Authoritative;
++        internal string CacheOwner;
+         public ResetSummary Resets { get; set; }
+         public DateTime UpdatedUtc { get; set; }
+         public string Source { get; set; }
+@@ -51,6 +53,8 @@
          public QuotaWindow Secondary { get; set; }
          public string Credits { get; set; }
          public string Notice { get; set; }
-+        internal bool Verified => Source=="Codex" || Source=="Antigravity" || Source=="Claude";
++        internal bool Verified => !Cached && (Source=="Codex" || Source=="Antigravity" || Source=="Claude");
 +        internal int FreshMinutes => Source=="Claude" ? 20 : 4;
          public bool HasWindows => Primary != null || Secondary != null;
      }
  
-@@ -204,6 +206,17 @@
+@@ -102,7 +106,7 @@
+ 
+         internal static QuotaSnapshot ReadUsing(string component,string expectedScope=null,bool allowFallback=true)
+         {
+-            string error = Offline;
++            string error = Offline, owner=null;
+             try
+             {
+                 string path = component ?? FindCodex();
+@@ -118,30 +122,34 @@
+                     {
+                         var snapshot=ParseResponse(response) ?? new QuotaSnapshot { Error = Unavailable };
+                         snapshot.Scope=Value(response,"localScope") as string;
++                        snapshot.Authoritative=true;
++                        snapshot.CacheOwner=Value(response,"cacheOwner") as string;
+                         return snapshot;
+                     }
+ 
+                     string scope=Value(response,"localScope") as string;
++                    owner=Value(response,"cacheOwner") as string;
+                     var rpcError = Value(response, "error") as Json;
+                     var reason = Text(Value(rpcError, "data") as Json, "reason");
+                     if (reason == "usageUnavailable")
+-                        return new QuotaSnapshot { Error = Unavailable, Scope=scope };
++                        return new QuotaSnapshot { Error = Unavailable, Scope=scope, Authoritative=true,CacheOwner=owner };
+                     string detail = Text(rpcError, "message") ?? "";
+                     if (detail.IndexOf("login", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         detail.IndexOf("sign in", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         detail.IndexOf("unauthorized", StringComparison.OrdinalIgnoreCase) >= 0)
+                         return SignedOut();
+                     if (scope!=null && expectedScope!=null && scope!=expectedScope)
+-                        return new QuotaSnapshot { Scope=scope, Error=Offline };
++                        return new QuotaSnapshot { Scope=scope, Error=Offline,CacheOwner=owner };
+                 }
+             }
+             catch (InvalidDataException) { return new QuotaSnapshot { Error = "组件校验失败，请重新下载完整安装包。" }; }
+             catch (UnauthorizedAccessException) { error = "无法访问 Codex 组件，请检查当前用户的文件权限。"; }
+             catch (IOException) { error = "请检查磁盘可用空间和网络连接，然后点击刷新。"; }
+             catch (Exception) { /* Never expose raw server messages or paths in the panel. */ }
+-            if (!allowFallback || !AllowSessions) return new QuotaSnapshot { Error=error };
++            if (!allowFallback || !AllowSessions) return new QuotaSnapshot { Error=error,CacheOwner=owner };
+             var cached = ReadLocal();
+-            return cached.Error == null ? cached : new QuotaSnapshot { Error = error };
++            cached.CacheOwner=owner;
++            return cached.Error == null ? cached : new QuotaSnapshot { Error = error, CacheOwner=owner };
+         }
+ 
+         static QuotaSnapshot SignedOut(bool apiKey = false) => new QuotaSnapshot
+@@ -204,6 +212,17 @@
          {
              var bundled = Bundled();
              if (bundled != null) return bundled;
@@ -1584,7 +1772,29 @@
              // The Store app includes a native CLI but doesn't always add it to Explorer's PATH.
              const string packages = @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
              try
-@@ -383,6 +396,9 @@
+@@ -264,12 +283,20 @@
+         static Process login;
+         static readonly byte[] sessionKey = Guid.NewGuid().ToByteArray();
+ 
+-        internal static string AccountScope(Json state,string fallback)
++        internal static string OwnerTag(string id)
++        {
++            if(string.IsNullOrEmpty(id))return null;
++            using(var hash=SHA256.Create())
++                return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(id)));
++        }
++
++        internal static string AccountScope(Json state,string fallback,bool persistent=false)
+         {
+             var info=Value(state,"account") as Json;
+             string id=Text(state,"userId");
+             if (string.IsNullOrEmpty(id)) id=Text(info,"email");
+             if (string.IsNullOrEmpty(id)) return fallback;
++            if(persistent)return OwnerTag(id.Length.ToString(Invariant)+":"+id+Text(info,"workspaceName"));
+             using (var tag=new HMACSHA256(sessionKey))
+                 return Convert.ToBase64String(tag.ComputeHash(Encoding.UTF8.GetBytes(
+                     id.Length.ToString(Invariant)+":"+id+Text(info,"workspaceName"))));
+@@ -383,6 +410,9 @@
                  });
                  try
                  {
@@ -1594,7 +1804,7 @@
                      process.OutputDataReceived += Receive;
                      process.BeginErrorReadLine();
                      process.BeginOutputReadLine();
-@@ -421,11 +437,18 @@
+@@ -421,11 +451,18 @@
                  var reply = new TaskCompletionSource<Json>();
                  int id = ++requestId;
                  pending = reply;
@@ -1614,6 +1824,14 @@
                  }
                  // Send is serialized by Query/Usage. Release the raw response between polls.
                  finally { pending = null; }
+@@ -468,6 +505,7 @@
+                     if (revision!=start) return null;
+                     if (reply==null) reply=new Json();
+                     reply["localScope"]=current;
++                    reply["cacheOwner"]=AccountScope(state,null,true);
+                     if (Value(reply,"result") is Json result)
+                     {
+                         Scope=current;
 --- a/src/ReadingTip.cs
 +++ b/src/ReadingTip.cs
 @@ -29,19 +29,21 @@
@@ -1743,11 +1961,13 @@
                  if (replayView!=null) ResetReplayView();
              }
              if (page!=View.ReplayPage || clock.IsEnabled && !panel.IsVisible) return;
-@@ -159,7 +159,7 @@
+@@ -158,8 +158,8 @@
+             if (replayPin<frames[0].At || replayPin>frames.Last().At) { replayAnchor=replayPin=null; peakLane=-1; }
              if (replayAnchor<frames[0].At || replayAnchor>frames.Last().At) replayAnchor=null;
              if (peakLane>=0 && replayView.Peaks[peakLane]?.End.At!=replayPin) peakLane=-1;
-             P<TextBlock>("ReplayState").Text=data?.Source=="本地记录" || data?.Error!=null ||
+-            P<TextBlock>("ReplayState").Text=data?.Source=="本地记录" || data?.Error!=null ||
 -                (now-frames.Last().At).TotalMinutes>4 ? Ui.T("上次在线","Last sync") : Ui.T("最新读数","Latest reading");
++            P<TextBlock>("ReplayState").Text=data?.Cached==true || data?.Source=="本地记录" || data?.Error!=null ||
 +                (now-frames.Last().At).TotalMinutes>(data?.FreshMinutes??4) ? Ui.T("上次在线","Last sync") : Ui.T("最新读数","Latest reading");
              for (int i=0;i<2;i++)
              {
@@ -1804,6 +2024,15 @@
          }
 --- a/src/Sync.cs
 +++ b/src/Sync.cs
+@@ -14,7 +14,7 @@
+         bool requireOnline;
+         int PollSeconds => panel.IsVisible && !settings && page!=View.CoffeePage && !prefs.Presenting ? Math.Min(15,Interval) : Interval;
+         bool CanShowStats => prefs.Shows("Tokens") && data!=null && !data.NeedsLogin &&
+-            data.Error==null && data.Source!="本地记录";
++            !data.Cached && data.Error==null && data.Source!="本地记录";
+         bool AnyGoal => prefs.Shows("Tokens") && (prefs.MonthlyGoal>0 || prefs.DailyGoal>0);
+         bool BackgroundStats => WantsMonth || (AnyGoal && prefs.GoalAlerts);
+ 
 @@ -23,7 +23,7 @@
              P<Button>("SyncDetails").Click+=(s,e)=>EnterPage(View.SyncPage);
              P<Button>("SyncFromSettings").Click+=(s,e)=>EnterPage(View.SyncPage);
@@ -1813,15 +2042,23 @@
              P<Button>("CopySupport").Click+=(s,e)=>{
                  var note=P<TextBlock>("SupportFeedback");
                  try
-@@ -46,6 +46,7 @@
+@@ -45,7 +45,9 @@
+             weekGeneration++;
              weekChecked=weekEnd=statsSuccess=default(DateTime);
              week=null;
-             weekError=false;
+-            weekError=false;
++            cachedDays[0]=weekError=false;
++            dayStamps[0]=default(DateTime);
 +            if(tokenSource!=0)return;
              report=null;
              P<Border>("UsageCard").ShowPart(false);
              TokenChart.Clear(panel,false);
-@@ -66,11 +67,19 @@
+@@ -62,15 +64,24 @@
+         {
+             DismissConfirmation();
+             accountRevision++;
++            savedUsage?.Clear(0);
+             accountScope=null;
              verifiedUtc=default(DateTime);
              data=null;
              ResetStats();
@@ -1844,7 +2081,16 @@
              inbox.Clear();
              P<StackPanel>("InboxItems").Children.Clear();
              popup.Hide();
-@@ -105,6 +114,10 @@
+@@ -96,7 +107,7 @@
+             incoming.NeedsLogin || (known!=null && incoming.Scope!=null && known!=incoming.Scope);
+ 
+         string ConnectionCode => signingIn ? "login-pending" : data?.NeedsLogin==true ? "login-required" :
+-            data?.Source=="本地记录" ? "local" : data?.Error!=null ? "unavailable" :
++            data?.Cached==true ? "cached" : data?.Source=="本地记录" ? "local" : data?.Error!=null ? "unavailable" :
+             data==null ? "pending" : data.Source=="会话更新" ? "session" : "online";
+         string UsageCode => !prefs.Shows("Tokens") ? "disabled" : weekError ? "delayed" :
+             loadingWeek ? "loading" : week==null ? "pending" : Array.Exists(week,n=>n.HasValue) ? "ok" : "empty";
+@@ -105,6 +116,10 @@
          internal string SupportSummary()
          {
              var assembly=Assembly.GetExecutingAssembly();
@@ -1855,7 +2101,7 @@
              var bundle=assembly.GetManifestResourceInfo("codex.gz")!=null ? "bundled" : "external";
              return "TOKENER "+assembly.GetName().Version.ToString(3)+"\r\n"+
                  "Runtime: "+bundle+"\r\nConnection: "+ConnectionCode+
-@@ -115,6 +128,8 @@
+@@ -115,6 +130,8 @@
  
          void DrawSync()
          {
@@ -1864,6 +2110,26 @@
              var now=DateTime.UtcNow;
              string When(DateTime value)=>value.ToLocalTime().ToString(Ui.T("M 月 d 日 HH:mm:ss","MMM d, HH:mm:ss"),Ui.Culture);
              string code=ConnectionCode;
+@@ -132,6 +149,10 @@
+                     hint=Ui.En ? Ui.Display(data.Error).TrimEnd('.','。')+". Refresh to try again." :
+                         data.Error.TrimEnd('。')+"。可点刷新立即重试。";
+                     source=Ui.T("暂不可用","Unavailable"); break;
++                case "cached":
++                    title=Ui.T("Codex · 上次同步","Codex · Last sync");
++                    hint=Ui.T("连接恢复后自动更新。缓存数据不会触发额度提醒。","Live updates resume on reconnect. Stored readings do not trigger quota alerts.");
++                    source=Ui.T("本机缓存","Local cache");break;
+                 case "local":
+                     title=Ui.T("正在显示离线快照","Showing an offline snapshot");
+                     hint=Ui.T("记录时间 "+When(data.UpdatedUtc)+"。本地记录可能属于上一个账户，联网核对后再使用。",
+@@ -154,7 +175,7 @@
+             P<TextBlock>("SyncTitle").Text=title;
+             P<TextBlock>("SyncHint").Text=hint;
+             P<TextBlock>("SyncSource").Text=source;
+-            P<TextBlock>("SyncAt").Text=verifiedUtc==default(DateTime) ? Ui.T("暂无","Not yet") : When(verifiedUtc);
++            P<TextBlock>("SyncAt").Text=data?.Cached==true ? When(data.UpdatedUtc) : verifiedUtc==default(DateTime) ? Ui.T("暂无","Not yet") : When(verifiedUtc);
+             var next=lastPoll.AddSeconds(PollSeconds);
+             if (verifyAccount) next=lastPoll.AddSeconds(3);
+             else if (resetSeen) next=lastPoll.AddSeconds(Math.Min(PollSeconds,10));
 --- a/src/Taskbar.cs
 +++ b/src/Taskbar.cs
 @@ -51,6 +51,7 @@

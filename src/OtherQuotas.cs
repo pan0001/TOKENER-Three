@@ -11,7 +11,7 @@ using Json=System.Collections.Generic.Dictionary<string,object>;
 
 namespace TOKENER
 {
-    internal enum ReadingState { Loading, Ok, Missing, Empty, Old, Failed }
+    internal enum ReadingState { Loading, Ok, Missing, Empty, Old, Failed, Cached }
     internal struct ClaudePoint
     {
         internal DateTime Time;
@@ -23,15 +23,17 @@ namespace TOKENER
         internal QuotaWindow Five, Week;
         internal DateTime At;
         internal bool FromPanel, FromTray, Snapshot;
+        internal string Owner;
         internal ClaudePoint[] History=Array.Empty<ClaudePoint>();
         internal ReadingState State;
         internal static QuotaWindow Limiting(params QuotaWindow[] windows) =>
             windows.Where(w=>w!=null && !QuotaRow.Expired(w)).OrderByDescending(w=>w.UsedPercent).FirstOrDefault();
-        internal QuotaWindow Current => State==ReadingState.Ok ? Limiting(Five,Week) : null;
+        internal QuotaWindow Current => State==ReadingState.Ok || State==ReadingState.Cached ? Limiting(Five,Week) : null;
         internal string Status(bool claude)
         {
             switch(State)
             {
+                case ReadingState.Cached: return Ui.T("上次同步","Last sync");
                 case ReadingState.Loading: return Ui.T("同步中","Syncing");
                 case ReadingState.Missing: return claude ? Ui.T("打开 Claude 桌面版","Open Claude Desktop") : Ui.T("缺少 agy 命令","Install agy");
                 case ReadingState.Old: return Ui.T("读数已过期","Reading expired");
@@ -132,6 +134,7 @@ namespace TOKENER
             var row=new ServiceReading { At=at,Five=Window("fh",300),Week=Window("sd",10080) };
             // Do not mix organizations or impute empty readings as zero.
             var org=Field(last,"org") as string;
+            row.Owner=QuotaReader.OwnerTag(org);
             var points=new List<ClaudePoint>();
             if(!string.IsNullOrEmpty(org))
             foreach(var sample in Rows(d,"samples"))
@@ -164,7 +167,7 @@ namespace TOKENER
                     history=ClaudeTray.Refresh(history,manual);
                 if(history.Current!=null && !manual)return history;
                 var screen=ClaudePanel.Read();
-                if(screen!=null){screen.History=history.History;return screen;}
+                if(screen!=null){screen.History=history.History;screen.Owner=history.Owner;return screen;}
             }
             catch(Exception){/* A busy tray must not prevent use of the local file. */}
             return history;

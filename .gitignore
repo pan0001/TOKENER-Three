@@ -13,6 +13,7 @@
 !src/ThreeRings.cs
 !src/TokenViews.cs
 !src/ProviderView.cs
+!src/UsageCache.cs
 !src/LocalTokenUsage.cs
 !src/ClaudeTokenUsage.cs
 !tests/

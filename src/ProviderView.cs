@@ -26,9 +26,9 @@ namespace TOKENER
         {
             if(index==0)return data;
             var row=index==1 ? google : claude;
-            bool valid=row.State==ReadingState.Ok && !row.Snapshot;
+            bool valid=(row.State==ReadingState.Ok || row.State==ReadingState.Cached) && !row.Snapshot;
             return new QuotaSnapshot {
-                Source=Provider(index), Scope=Provider(index), UpdatedUtc=row.At,
+                Source=Provider(index), Scope=Provider(index), UpdatedUtc=row.At,Cached=row.State==ReadingState.Cached,
                 Primary=valid ? row.Five : null, Secondary=valid ? row.Week : null,
                 Error=valid ? null : row.Status(index==2)
             };
@@ -49,6 +49,7 @@ namespace TOKENER
             if(tokenSource!=0 && ActiveReading.Current!=null)
                 note=tokenSource==1 ? Ui.T("仅 Gemini 模型","Gemini models only") :
                     ActiveReading.FromPanel ? Ui.T("用量页","Usage page") : Ui.T("所有模型","All models");
+            if(CachedQuota(tokenSource))note=SavedAt(DetailQuota.UpdatedUtc);
             P<TextBlock>("ProviderNote").Text=note;
             P<TextBlock>("BudgetPageTitle").Text=ActiveName+Ui.T(" 预算"," budget");
             P<TextBlock>("ReplayPageTitle").Text=ActiveName+Ui.T(" 额度回放"," quota replay");
@@ -90,7 +91,7 @@ namespace TOKENER
             P<Button>("SyncNow").IsEnabled=!ActiveBusy;
             P<TextBlock>("SyncSource").Text=ag ? "Antigravity · Gemini" : row.FromPanel ?
                 Ui.T("Claude 用量页","Claude usage page") : "Claude Desktop";
-            P<TextBlock>("SyncTitle").Text=ActiveName+" · "+(row.Current==null ? row.Status(!ag) : Ui.T("额度已同步","Quota synced"));
+            P<TextBlock>("SyncTitle").Text=ActiveName+" · "+(row.State==ReadingState.Cached ? SavedAt(row.At) : row.Current==null ? row.Status(!ag) : Ui.T("额度已同步","Quota synced"));
             P<TextBlock>("SyncHint").Text=ag ?
                 Ui.T("仅查询 Gemini 的五小时和每周额度。Token 统计仅包含本机 Gemini 记录。","Only Gemini limits and locally recorded Gemini tokens are shown.") :
                 Ui.T("读取独立 Claude 桌面版套餐。仅统计本机有 Token 记录的桌面会话。","Claude Desktop plan limits and local sessions reporting token counts.");
@@ -99,7 +100,7 @@ namespace TOKENER
             P<TextBlock>("SyncNext").Text=ActiveBusy ? Ui.T("正在核对","Syncing…") : seconds<=0 ? Ui.T("即将核对","Soon") :
                 Ui.T(seconds+" 秒后","In "+seconds+"s");
             P<TextBlock>("SyncStats").Text=!prefs.Shows("Tokens") ? off : ActiveLoading ? Ui.T("正在读取","Loading…") :
-                ActiveError ? Ui.T("读取失败","Unavailable") : Selected==null ? Ui.T("等待统计","Pending") :
+                cachedDays[tokenSource] ? TokenStamp : ActiveError ? Ui.T("读取失败","Unavailable") : Selected==null ? Ui.T("等待统计","Pending") :
                 Selected.Records==0 ? Ui.T("暂无记录","No data") : Stamp(localChecked[tokenSource]);
             P<Grid>("SyncSessionRow").ShowPart(false);
             P<TextBlock>("SyncBadge").Text=!prefs.Shows("Badge") ? off :
@@ -122,7 +123,7 @@ namespace TOKENER
 
         void ObserveProvider(int index)
         {
-            if(!clock.IsEnabled)return;
+            if(!clock.IsEnabled || CachedQuota(index))return;
             var sample=SnapshotFor(index);
             var now=DateTime.UtcNow;
             bool selected=tokenSource==index;
@@ -145,14 +146,14 @@ namespace TOKENER
         {
             var today=DateTime.Today;
             var series=localSeries[index];
-            var values=index==0 ? (CanShowStats && weekEnd==today && !weekError ? week : null) :
+            var values=cachedDays[index] ? null : index==0 ? (CanShowStats && weekEnd==today && !weekError ? week : null) :
                 (prefs.Shows("Tokens") && series?.End==today && series.Issues==0 ? series.Days : null);
             var limits=prefs.For(index);
             return new Budget(values,today,limits.DailyGoal,limits.MonthlyGoal);
         }
         void CheckBudget(int index)
         {
-            if(clock.IsEnabled && prefs.For(index).GoalAlerts && HasGoals(index))
+            if(!cachedDays[index] && clock.IsEnabled && prefs.For(index).GoalAlerts && HasGoals(index))
                 NotifyFor(index,budgetAlerts[index].Observe(BudgetFor(index)));
         }
     }

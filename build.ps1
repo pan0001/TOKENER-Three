@@ -8,7 +8,7 @@ try {
     $flags=@('/nologo','/langversion:7.3','/utf8output','/codepage:65001','/optimize+','/deterministic','/platform:anycpu','/noconfig','/nostdlib+',"/lib:$fx,$fx\WPF",
         '/r:mscorlib.dll,System.dll,System.Core.dll,System.Drawing.dll,System.Windows.Forms.dll',
         '/r:WindowsBase.dll,PresentationCore.dll,PresentationFramework.dll,System.Xaml.dll,System.Xml.dll',
-        '/r:System.Web.Extensions.dll,System.Runtime.Serialization.dll,UIAutomationClient.dll,UIAutomationTypes.dll')
+        '/r:System.Web.Extensions.dll,System.Runtime.Serialization.dll,System.Security.dll,UIAutomationClient.dll,UIAutomationTypes.dll')
     New-Item -ItemType Directory -Force -Path '.dev','.dev\assets','dist' | Out-Null
     # Local release 3.5.3 embeds the original sheets used by the upstream build.
     $app=Join-Path $env:LOCALAPPDATA 'Programs\TOKENER\TOKENER.exe'

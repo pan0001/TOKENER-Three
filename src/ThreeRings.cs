@@ -26,12 +26,19 @@ namespace TOKENER
         // Explicit startup check for this local build. Only states, no account data.
         internal async void VerifyStartup()
         {
+            verifyCache=true;
+            FetchLocalTokens(false,false,1);
+            FetchWeek();
             for(int i=0;i<18;i++)
             {
                 await Task.Delay(2500);
                 if(badge.Dispatcher.HasShutdownStarted) return;
                 var state=new { Visible=badge.IsVisible, Compact=compactRings, RingCount=Enumerable.Range(1,3).Count(k=>B<Grid>("Disk"+k).IsVisible), BadgeWidth=badge.ActualWidth, BadgeHeight=badge.ActualHeight,
-                    Codex=data?.HasWindows==true, Google=google.State.ToString(), Claude=claude.State.ToString(),
+                    CachedQuotas=Enumerable.Range(0,3).Count(CachedQuota),
+                    QuotaEntries=Enumerable.Range(0,3).Count(k=>savedUsage[k].Read(DateTime.UtcNow)!=null),
+                    TokenEntries=Enumerable.Range(0,3).Count(k=>savedUsage[k].Tokens!=null),
+                    CacheWriteFailed=savedUsage.Failed,
+                    Codex=data?.HasWindows==true && !data.Cached, Google=google.State.ToString(), Claude=claude.State.ToString(),
                     FromUsagePage=claude.FromPanel, FromDesktopTray=claude.FromTray && claude.Current!=null, AutoTray=prefs.Shows("ClaudeTray"), Snapshot=claude.Snapshot, GoogleSegments=B<Canvas>("GoogleRing").Children.Count,
                     ClaudeKnown=claude.Current!=null, ClaudeTokensChecked=localSeries[2]!=null, ClaudeTokensKnown=localSeries[2]?.Records>0, LocalSessions=QuotaReader.AllowSessions };
                 try
@@ -41,9 +48,11 @@ namespace TOKENER
                     var file=System.IO.Path.Combine(folder,"startup.json");
                     AtomicFile.Write(file,new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(state),false,true);
                 }
-                catch(Exception) { return; }
-                if(i>=3 && state.Visible && state.Codex && state.Google=="Ok" && state.ClaudeKnown && !state.Snapshot) return;
+                catch(Exception) { break; }
+                if(i>=3 && state.Visible && state.Codex && state.Google=="Ok" && state.ClaudeKnown &&
+                    !state.Snapshot && state.CachedQuotas==0 && !localBusy[1] && !localBusy[2] && !loadingWeek)break;
             }
+            verifyCache=false;
         }
 
         // Optional, time-limited reading transcribed by the user from a visible
@@ -93,7 +102,7 @@ namespace TOKENER
             if(ag)
             {
                 readingGoogle=false;
-                google=reading;
+                google=ResolveQuota(1,reading,DateTime.UtcNow);
                 nextGoogle=DateTime.UtcNow.AddMinutes(reading.State==ReadingState.Ok ? 3 : 5);
                 foreach(var value in new[]{google.Five,google.Week})
                     if(value?.ResetUtc!=null && value.ResetUtc.Value.AddSeconds(2)<nextGoogle)
@@ -110,6 +119,7 @@ namespace TOKENER
                     if(tokenSource==2)Render();
                     return;
                 }
+                reading=ResolveQuota(2,reading,DateTime.UtcNow);
                 if(claude.At==reading.At && claude.State==reading.State && claude.FromTray==reading.FromTray &&
                     claude.FromPanel==reading.FromPanel && claude.Week?.ResetUtc==reading.Week?.ResetUtc &&
                     claude.Five?.ResetUtc==reading.Five?.ResetUtc && claude.Week?.UsedPercent==reading.Week?.UsedPercent &&
@@ -130,7 +140,8 @@ namespace TOKENER
 
         static string Compact(QuotaWindow window) => QuotaRow.Percent(window,true);
         string ServiceSummary(QuotaWindow codex) =>
-            "Codex "+Compact(codex)+" · Gemini "+Compact(RingValue(1,google))+" · Claude "+Compact(RingValue(2,claude));
+            "Codex "+Compact(codex)+(CachedQuota(0)?"*":"")+" · Gemini "+Compact(RingValue(1,google))+
+            (CachedQuota(1)?"*":"")+" · Claude "+Compact(RingValue(2,claude))+(CachedQuota(2)?"*":"");
 
         double availableWidth=double.PositiveInfinity;
         bool compactRings;
@@ -176,12 +187,14 @@ namespace TOKENER
             for(int i=0;i<3;i++)
             {
                 var w=values[i];
-                string text=Compact(w)+(i==2 && claude.Snapshot ? "*" : "");
+                bool cached=CachedQuota(i);
+                B<Grid>("Disk"+(i+1)).Opacity=cached ? .68 : 1;
+                string text=Compact(w)+(cached || (i==2 && claude.Snapshot) ? "*" : "");
                 foreach(var key in new[]{"Value","Center"})
                 {
                     var number=B<TextBlock>(key+(i+1));
                     number.Text=text;
-                    number.Opacity=w==null ? .65 : i==0 && local ? .7 : 1;
+                    number.Opacity=w==null ? .65 : cached || (i==0 && local) ? .76 : 1;
                     number.Foreground=Visuals.Brush(w?.IsLow==true ? "BarAlert" : "BarText");
                 }
             }

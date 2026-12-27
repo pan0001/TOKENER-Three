@@ -11,6 +11,111 @@ namespace TOKENER
 {
     partial class Meter
     {
+        // In a separate process, exercise the real encrypted file without
+        // starting a tray, opening a connection or writing back to the profile.
+        internal void CheckSavedProfile()
+        {
+            LoadUsage(new UsageCache(UsageCache.FileName));
+            for(int i=0;i<3;i++)
+            {
+                SelectSource(i);
+                Render();
+                bool visible=CachedQuota(i) && P<Border>("QuotaBox").Visibility==Visibility.Visible &&
+                    B<TextBlock>("Value"+(i+1)).Text.EndsWith("*");
+                bool stats=cachedDays[i] && ActiveDays?.Any(v=>v.HasValue)==true;
+                Console.WriteLine("{0}: restored quota={1}, token history={2}",ShortName(i),visible,stats);
+                if(!visible || !stats)throw new Exception("No saved data for "+ShortName(i));
+            }
+        }
+        internal void TestCache(Action<bool,string> assert)
+        {
+            string dir=Path.Combine(".dev","cache-"+Guid.NewGuid().ToString("N"));
+            string path=Path.Combine(dir,"saved.dat");
+            var now=DateTime.UtcNow.AddMinutes(-1);
+            var today=DateTime.Today;
+            var store=new UsageCache(path);
+            var a=new QuotaWindow{Minutes=300,UsedPercent=22,ResetUtc=now.AddHours(2)};
+            var b=new QuotaWindow{Minutes=10080,UsedPercent=70,ResetUtc=now.AddDays(3)};
+            var d=new QuotaWindow{Minutes=300,UsedPercent=0};
+            var e=new QuotaWindow{Minutes=10080,UsedPercent=3};
+            var totals=new long?[60];
+            totals[59]=1000;totals[58]=0;
+            store.Store(0,now,b,null,QuotaReader.OwnerTag("sample-owner"));
+            store.StoreDays(0,now,today,totals);
+            store.Store(1,now,a,b);
+            store.Store(2,now,d,e,QuotaReader.OwnerTag("test-org"));
+            for(int i=1;i<=2;i++)
+            {
+                var series=new TokenSeries(today);
+                series.Add(today,111*i,5,4);
+                store.StoreDays(i,now,today,series.Days,series);
+            }
+            store.Flush();
+            assert(!store.Failed && File.Exists(path) && !File.ReadAllText(path).Contains("Days"),"encrypted usage file");
+            var reload=new UsageCache(path);
+            LoadUsage(reload);
+            Render();
+            assert(data.Cached && !data.Verified && data.Primary.UsedPercent==70 && !CanShowStats &&
+                CanViewActive && cachedDays.All(x=>x) && week.Last()==1000 && week[58]==0,"offline restart and reported zero");
+            assert(CodexFallback(new QuotaSnapshot{Error="offline"}).Cached &&
+                !CodexFallback(new QuotaSnapshot{NeedsLogin=true}).Cached &&
+                !CodexFallback(new QuotaSnapshot{Authoritative=true}).Cached,"explicit sign-out and no entitlement override cache");
+            for(int i=0;i<3;i++)
+            {
+                SelectSource(i);
+                Render();
+                var q=SnapshotFor(i);
+                string amount=((FrameworkElement)P<ContentControl>("First").Content).Find<TextBlock>("Value").Text;
+                assert(q.Cached && !q.Verified && !new Alerts().Observe(q,prefs.Alerts,DateTime.UtcNow).Any() &&
+                    P<TextBlock>("Status").Text.Contains("重试") && P<TextBlock>("ProviderNote").Text.Contains("缓存") &&
+                    B<TextBlock>("Value"+(i+1)).Text.EndsWith("*") && amount==QuotaRow.Percent(q.Primary,false) &&
+                    P<TextBlock>("UsageSourceNote").Text.Contains("缓存") && BudgetFor(i).Today==null,"offline display, flags and inactive budgets "+i);
+                EnterPage(View.AnalysisPage);
+                assert(report.Total==(i==0?1000:111*i+9),"cached token series "+i);
+                Back();
+                var face=(FrameworkElement)panel.Content;
+                var size=new Size(panel.Width,panel.Height);
+                face.Measure(size);face.Arrange(new Rect(size));face.UpdateLayout();
+                var bitmap=new RenderTargetBitmap((int)panel.Width,(int)panel.Height,96,96,PixelFormats.Pbgra32);
+                bitmap.Render(face);
+                var png=new PngBitmapEncoder();
+                png.Frames.Add(BitmapFrame.Create(bitmap));
+                using(var image=File.Create(".dev/offline-"+i+".png"))png.Save(image);
+            }
+            var tomorrow=reload[0].Tokens.Restore(0,today.AddDays(1));
+            assert(tomorrow.Days.Last()==null && tomorrow.Days[60]==1000 && tomorrow.Days[59]==0,"midnight alignment");
+            var liveService=new ServiceReading{At=now.AddSeconds(20),State=ReadingState.Ok,Five=d,Week=b};
+            google=ResolveQuota(1,liveService,now.AddSeconds(25));
+            assert(!CachedQuota(1) && google.Five.UsedPercent==0,"live recovery replaces cached quota");
+            google=ResolveQuota(1,new ServiceReading{State=ReadingState.Failed},now.AddMinutes(1));
+            assert(google.State==ReadingState.Cached && google.At==liveService.At && google.Five.UsedPercent==0,"failure never advances last success");
+            assert(store[1].Read(now.AddHours(2)).Five==null && store[1].Read(now.AddHours(2)).Week!=null &&
+                store[1].Read(now.AddDays(4))==null,"each quota expires independently");
+            ExpireSaved(now.AddHours(6));
+            assert(claude.Five==null && claude.Week!=null && google.Five==null && google.Week!=null,"missing reset times use bounded validity");
+            ExpireSaved(now.AddDays(1));
+            assert(claude.Current==null && google.Current!=null,"old Claude readings expire");
+            var updated=new TokenSeries(today);
+            updated.Add(today,23,7,3);
+            ApplyLocalDays(1,updated);
+            assert(!cachedDays[1] && BudgetFor(1).Today==33,"token sync recovers");
+            ApplyLocalDays(1,new TokenSeries(today){Issues=1});
+            assert(cachedDays[1] && localSeries[1].Days.Last()==33 && BudgetFor(1).Today==null,"no data loss on local read error");
+            assert(ResolveQuota(2,new ServiceReading{State=ReadingState.Empty,Owner=QuotaReader.OwnerTag("test-org")},now).State==ReadingState.Cached,"empty sample in same desktop organization");
+            assert(ResolveQuota(2,new ServiceReading{State=ReadingState.Empty,Owner="other"},now).Current==null &&
+                reload[2].Read(now)==null,"organization changes clear previous quota");
+            ForgetAccount();
+            reload.Flush();
+            var signedOut=new UsageCache(path);
+            assert(signedOut[0].Read(now)==null && signedOut[0].Tokens==null && signedOut[1].Read(now)!=null,"Codex sign-out discards only its cache");
+            signedOut.ClearTokens();
+            signedOut.Flush();
+            assert(new UsageCache(path)[1].Tokens==null,"disabled tokens are removed");
+            File.WriteAllText(path,"invalid");
+            assert(new UsageCache(path)[1].Read(now)==null,"malformed cache ignored");
+            File.Delete(path);
+            Directory.Delete(dir);
+        }
         internal ServiceReading Imported => claude;
         internal void CheckRender(QuotaSnapshot c,ServiceReading a,ServiceReading d,string prefix)
         {
@@ -292,6 +397,8 @@ internal static class ThreeTests
             var prefs=new Preferences {Animations=false,PetEnabled=false,StoragePath=".dev/test-preferences.json"};
             Visuals.ApplyAppearance(prefs);
             Motion.Enabled=false;
+            if(args.Contains("--check-cache")){new Meter(prefs).CheckSavedProfile();return 0;}
+            new Meter(prefs).TestCache(Check);
             var meter=new Meter(prefs);
             var c=new QuotaSnapshot{Primary=new QuotaWindow{UsedPercent=16,Minutes=10080,ResetUtc=now.AddDays(4)},Source="Codex",UpdatedUtc=now};
             meter.CheckRender(c,a,d,".dev/demo");

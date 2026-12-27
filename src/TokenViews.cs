@@ -17,12 +17,12 @@ namespace TOKENER
         readonly bool[] localBusy=new bool[3];
         readonly DateTime[] localChecked=new DateTime[3];
         TokenSeries Selected => localSeries[tokenSource];
-        bool CanViewActive => tokenSource==0 ? CanShowStats : prefs.Shows("Tokens");
-        long?[] ActiveDays => tokenSource==0 ? (CanShowStats ? week : null) : Selected?.Days;
+        bool CanViewActive => prefs.Shows("Tokens") && (tokenSource!=0 || CanShowStats || (data?.NeedsLogin!=true && week!=null));
+        long?[] ActiveDays => tokenSource==0 ? (CanViewActive ? week : null) : Selected?.Days;
         DateTime ActiveEnd => tokenSource==0 ? (weekEnd==default(DateTime) ? DateTime.Today : weekEnd) :
             Selected?.End ?? DateTime.Today;
         bool ActiveLoading => tokenSource==0 ? loadingWeek : localBusy[tokenSource];
-        bool ActiveError => tokenSource==0 ? weekError : Selected!=null && Selected.Issues>0 && Selected.Records==0;
+        bool ActiveError => cachedDays[tokenSource] || (tokenSource==0 ? weekError : Selected!=null && Selected.Issues>0 && Selected.Records==0);
         SolidColorBrush ActiveInk => tokenSource==0 || SystemParameters.HighContrast ? Visuals.Brush("Short") :
             (SolidColorBrush)(tokenSource==1 ? GoogleColors[0] : Orange);
         int OverviewSpan => tokenSource!=0 && Selected!=null &&
@@ -81,6 +81,8 @@ namespace TOKENER
             localGeneration++;
             Array.Clear(localSeries,0,3);
             Array.Clear(localChecked,0,3);
+            Array.Clear(cachedDays,1,2);
+            Array.Clear(dayStamps,1,2);
             if(tokenSource!=0)
             {
                 TokenChart.Clear(panel,true);
@@ -96,7 +98,7 @@ namespace TOKENER
             if(index==0 || localBusy[index] || prefs.Presenting || !prefs.Shows("Tokens"))return;
             if(backgroundIndex!=0)
             {
-                if(!HasGoals(index) || !prefs.For(index).GoalAlerts)return;
+                if(!verifyCache && (!HasGoals(index) || !prefs.For(index).GoalAlerts))return;
             }
             else if(desktopBackground)
             {
@@ -115,12 +117,8 @@ namespace TOKENER
             localBusy[index]=false;
             if(panel.Dispatcher.HasShutdownStarted || localGeneration!=generation || day!=DateTime.Today ||
                 prefs.Presenting || !prefs.Shows("Tokens"))return;
-            if(value.Records>0 || value.Issues==0 || localSeries[index]==null)
-                localSeries[index]=value;
-            else localSeries[index].Issues=value.Issues;
-            localChecked[index]=DateTime.UtcNow;
+            ApplyLocalDays(index,value);
             if(index==tokenSource)DrawWeek();
-            CheckBudget(index);
             if(!ReferenceEquals(value,prior) && (index==2 || index==tokenSource))Render();
         }
 
@@ -174,7 +172,7 @@ namespace TOKENER
                 return container;
             }
             var service=ActiveReading;
-            var last=service.Current==null ? Ui.T("等待同步","Pending") :
+            var last=service.State==ReadingState.Cached ? SavedAt(service.At) : service.Current==null ? Ui.T("等待同步","Pending") :
                 service.At.ToLocalTime().ToString("HH:mm")+(service.Snapshot?Ui.T(" · 截图"," · screenshot"):
                 service.FromPanel?Ui.T(" · 用量页"," · Usage page"):Ui.T(" · 已同步"," · synced"));
             box.Children.Add(Line(ActiveName+Ui.T(" · 已用额度"," · quota used"),last));
@@ -221,8 +219,9 @@ namespace TOKENER
         {
             var note=P<TextBlock>(pageName+"SourceNote");
             note.ToolTip=null;
-            note.ShowPart(tokenSource!=0);
-            if(tokenSource==0){note.Text="";return;}
+            bool cached=cachedDays[tokenSource];
+            note.ShowPart(tokenSource!=0 || cached);
+            if(tokenSource==0){note.Text=cached ? TokenStamp : "";return;}
             var dataSet=Selected;
             if(dataSet==null){note.Text=Ui.T("正在读取本机统计…","Loading local usage…");return;}
             string scope=tokenSource==1 ? Ui.T("本机 Gemini","Local Gemini") :
@@ -241,7 +240,7 @@ namespace TOKENER
             string Parts(Func<decimal,string> format) =>
                 Ui.T("输入 ","Input ")+format(input)+"  ·  "+Ui.T("输出 ","Output ")+format(output)+
                 "  ·  "+Ui.T("缓存读取 ","Cache reads ")+format(cache);
-            note.Text=scope+Ui.T(" · 合计含缓存读取"," · Total includes cache reads")+"\n"+Parts(TokenChart.Short);
+            note.Text=(cached ? TokenStamp+" · " : "")+scope+Ui.T(" · 合计含缓存读取"," · Total includes cache reads")+"\n"+Parts(TokenChart.Short);
             note.ToolTip=Parts(TokenChart.Exact);
             if(tokenSource==2)
                 note.Text+=Ui.T("\n仅统计本机有 Token 记录的桌面会话。","\nOnly local Desktop sessions that report token counts are included.");
