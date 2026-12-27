@@ -106,18 +106,31 @@ namespace TOKENER
                 FetchLocalTokens(request,true);
                 if((claude.FromPanel || claude.Snapshot) && !reading.FromPanel && reading.At<=claude.At &&
                     DateTime.UtcNow-claude.At<TimeSpan.FromMinutes(35) && claude.Current!=null)
+                {
+                    if(tokenSource==2)Render();
                     return;
-                if(claude.At==reading.At && claude.State==reading.State) return;
+                }
+                if(claude.At==reading.At && claude.State==reading.State && claude.FromTray==reading.FromTray &&
+                    claude.FromPanel==reading.FromPanel && claude.Week?.ResetUtc==reading.Week?.ResetUtc &&
+                    claude.Five?.ResetUtc==reading.Five?.ResetUtc && claude.Week?.UsedPercent==reading.Week?.UsedPercent &&
+                    claude.Five?.UsedPercent==reading.Five?.UsedPercent)
+                {
+                    if(tokenSource==2)Render();
+                    return;
+                }
                 claude=reading;
                 if(tokenSource==2) DrawWeek();
             }
+            if(ag && tokenSource==1 && analyzing)DrawWeek();
+            ObserveProvider(ag?1:2);
+            if(ag && HasGoals(1) && prefs.Antigravity.GoalAlerts)FetchLocalTokens(false,false,1);
             Render();
             placement.Update();
         }
 
         static string Compact(QuotaWindow window) => QuotaRow.Percent(window,true);
         string ServiceSummary(QuotaWindow codex) =>
-            "Codex "+Compact(codex)+" · Gemini "+Compact(google.Current)+" · Claude "+Compact(claude.Current);
+            "Codex "+Compact(codex)+" · Gemini "+Compact(RingValue(1,google))+" · Claude "+Compact(RingValue(2,claude));
 
         double availableWidth=double.PositiveInfinity;
         bool compactRings;
@@ -154,7 +167,7 @@ namespace TOKENER
 
         void RenderServices(QuotaWindow codex,bool local,bool show)
         {
-            var values=new[]{codex,google.Current,claude.Current};
+            var values=new[]{codex,RingValue(1,google),RingValue(2,claude)};
             DrawSolid("Outer",codex,14.2,Visuals.Brush("Outer"));
             DrawGoogle(values[1]);
             DrawSolid("Inner",values[2],14.2,Orange);
@@ -175,38 +188,9 @@ namespace TOKENER
             LayoutRings();
             P<TextBlock>("PaletteName").Text=Visuals.PaletteName(prefs.Palette);
             P<TextBlock>("BarPreviewHint").Text=show ?
-                Ui.T("从左到右为 Codex、Gemini、Claude。每项取剩余最少的周期。","Left to right · Codex, Gemini, Claude. Lowest remaining limit per service.") :
+                Ui.T("从左到右为 Codex、Gemini、Claude。双周期显示剩余较少的一项。","Left to right · Codex, Gemini, Claude. Lowest remaining limit per service.") :
                 Ui.T("已隐藏，可从系统托盘打开","Hidden · open from tray");
             P<Rectangle>("BarPreview").Opacity=show ? 1 : .45;
-            P<TextBlock>("GroupCaption").Text=Ui.T("剩余额度","Remaining");
-            void Row(string key,ServiceReading row)
-            {
-                void Cell(string suffix,QuotaWindow window)
-                {
-                    var label=P<TextBlock>(key+suffix);
-                    label.Text=QuotaRow.Percent(window,false);
-                    label.Foreground=Visuals.Brush(window==null ? "Muted" : window.IsLow ? "Danger" : "Text");
-                    label.ToolTip=prefs.Shows("Time") && window?.ResetUtc!=null ? QuotaRow.ResetText(window.ResetUtc.Value,true) : null;
-                }
-                Cell("Five",row.Five);
-                Cell("Week",row.Week);
-            }
-            var limits=new[]{data?.Primary,data?.Secondary};
-            Row("Cx",new ServiceReading{
-                Five=prefs.Shows("Short") ? limits.FirstOrDefault(w=>w?.Minutes==300) : null,
-                Week=prefs.Shows("Week") ? limits.FirstOrDefault(w=>w?.Minutes==10080) : null
-            });
-            Row("Ag",google);
-            Row("Cl",claude);
-            string State(ServiceReading row,bool cl) => row.Current==null ? row.Status(cl) : row.At.ToLocalTime().ToString("HH:mm");
-            string note="Gemini · "+State(google,false)+"     Claude · "+State(claude,true);
-            if(claude.FromTray && claude.Current!=null)note+=Ui.T("（桌面版）"," (Desktop)");
-            if(claude.Snapshot) note+=Ui.T("（截图，非实时）"," (screenshot, not live)");
-            if(claude.Current==null && claude.State!=ReadingState.Loading)
-                note+=prefs.Shows("ClaudeTray") && !ClaudeTray.Paused ?
-                    Ui.T("\n保持 Claude 运行，空闲时自动同步。也可点顶部刷新。","\nKeep Claude open for idle sync or use Refresh.") :
-                    Ui.T("\n托盘自动刷新已暂停，可从 Claude 用量页更新。","\nTray refresh paused. Open Claude Usage to update.");
-            P<TextBlock>("ProviderNote").Text=note;
         }
 
         void DrawSolid(string name,QuotaWindow window,double radius,Brush color)

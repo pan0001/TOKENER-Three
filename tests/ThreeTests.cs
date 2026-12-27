@@ -62,8 +62,90 @@ namespace TOKENER
                 throw new Exception("compact rings");
             VerifyClicks();
             FitRings(500);
+            string Value(string name)=>((FrameworkElement)P<ContentControl>(name).Content).Find<TextBlock>("Value").Text;
+            void CheckProvider(int index,ServiceReading source)
+            {
+                P<RadioButton>("UsageSource"+index).IsChecked=true;
+                Render(); // A Codex background update must not replace these controls.
+                if(!P<TextBlock>("ProviderTitle").Text.Contains(ShortName(index)) ||
+                    !P<TextBlock>("UsageAction").Text.Contains(ShortName(index)) ||
+                    P<Button>("ShowCards").Visibility==Visibility.Visible ||
+                    P<Border>("CreditBox").Visibility==Visibility.Visible ||
+                    P<StackPanel>("MonthBox").Visibility==Visibility.Visible)
+                    throw new Exception("wrong detail header or extra Codex controls");
+                if(source.Current==null)
+                {
+                    if(P<Border>("QuotaBox").Visibility==Visibility.Visible ||
+                        !P<TextBlock>("Message").Text.Contains(ShortName(index)))
+                        throw new Exception("unavailable source leaked Codex");
+                    return;
+                }
+                if(P<ContentControl>("First").Visibility!=Visibility.Visible ||
+                    P<ContentControl>("Second").Visibility!=Visibility.Visible ||
+                    Value("First")!=QuotaRow.Percent(source.Five,false) ||
+                    Value("Second")!=QuotaRow.Percent(source.Week,false))
+                    throw new Exception("provider period display");
+                EnterPage(View.SyncPage);
+                if(!P<TextBlock>("SyncSource").Text.Contains(ShortName(index)) ||
+                    P<Grid>("SyncSessionRow").Visibility==Visibility.Visible)throw new Exception("sync details");
+                Back();
+                var now=DateTime.UtcNow;
+                var sample=SnapshotFor(index);
+                planners[index].Observe(sample,now);
+                planners[index].Begin(now,25,10);
+                FocusBadge(now);
+                if(planners[index].Active.Start.Count!=2 || B<System.Windows.Shapes.Path>("FocusArc").Visibility==Visibility.Visible ||
+                    B<System.Windows.Shapes.Path>("FocusArc"+(index+1)).Visibility!=Visibility.Visible)
+                    throw new Exception("focus on wrong ring");
+                planners[index].Clear();
+                replays[index].Observe(sample,now);
+                if(replays[index].Count!=1 || replays[0].Count!=0)throw new Exception("replay isolation");
+                EnterPage(View.ReplayPage);
+                if(!P<TextBlock>("ReplayPageTitle").Text.Contains(ShortName(index)))throw new Exception("replay title");
+                Back();
+                replays[index].Clear();
+                var low=new QuotaSnapshot{Source=sample.Source,Scope=sample.Scope,UpdatedUtc=now,Primary=new QuotaWindow{Minutes=300,UsedPercent=100}};
+                var watch=new PetRings();
+                var petPrefs=new Preferences{PetEnabled=true};
+                watch.Observe(sample,sample.Primary,null,false,petPrefs,now,false);
+                watch.Observe(low,low.Primary,null,false,petPrefs,now,false);
+                if(watch.Take(now)?.StartsWith(ShortName(index)+" · ")!=true)throw new Exception("pet service");
+                var alerts=new Alerts();
+                if(alerts.Observe(low,prefs.Alerts,now).Count!=1 || alerts.Observe(sample,prefs.Alerts,now).Count!=1)
+                    throw new Exception("provider alerts");
+            }
+            if(prefix==".dev/empty")
+            {
+                CheckProvider(2,d);
+                SelectSource(0);
+            }
             if(prefix==".dev/demo")
             {
+                prefs.Hidden.Add("Tokens");
+                CheckProvider(1,a);
+                prefs.Hidden.Remove("Tokens");
+                CheckProvider(2,d);
+                var savedClaude=claude;
+                claude=new ServiceReading{State=ReadingState.Ok,At=d.At,Five=d.Five};
+                Render();
+                if(P<ContentControl>("Second").Visibility==Visibility.Visible || Value("First")!="75%")
+                    throw new Exception("partial service cannot reuse a weekly reading");
+                claude=savedClaude;
+                prefs.Claude.Mode=1;
+                if(RingValue(2,d)!=d.Five || RingValue(1,a)!=a.Week)throw new Exception("per-ring period");
+                prefs.Claude.Mode=0;
+                SelectSource(0);
+                if(Value("First")!=QuotaRow.Percent(c.Primary,false) || P<ContentControl>("Second").Visibility==Visibility.Visible)
+                    throw new Exception("restoring Codex single period");
+                prefs.Antigravity.DailyGoal=800;
+                prefs.Claude.MonthlyGoal=14000;
+                prefs.Claude.Mode=2;
+                prefs.Save();
+                var saved=Preferences.ReadFrom(".dev/test-preferences.json",null);
+                if(saved.For(0).DailyGoal!=0 || saved.For(1).DailyGoal!=800 || saved.For(2).MonthlyGoal!=14000 ||
+                    saved.For(2).Mode!=2 || saved.For(0).Mode!=0)throw new Exception("saved independent preferences");
+                prefs.Antigravity.DailyGoal=prefs.Claude.MonthlyGoal=0;
+                prefs.Claude.Mode=0;
                 prefs.Format=1;
                 LayoutRings();
                 if(badge.Width>120 || B<StackPanel>("Info1").Visibility==Visibility.Visible)throw new Exception("rings only");
@@ -73,6 +155,9 @@ namespace TOKENER
                 prefs.Format=0;
                 LayoutRings();
                 var day=DateTime.Today;
+                localSeries[1]=new TokenSeries(day);
+                localSeries[1].Add(day,30,8,2);
+                if(BudgetFor(1).Today!=40 || BudgetFor(2).Today!=null)throw new Exception("independent Gemini budget");
                 localSeries[2]=new TokenSeries(day);
                 localSeries[2].Add(day,100,30,20);
                 localSeries[2].Add(day.AddDays(-10),200,10,15);
@@ -82,13 +167,14 @@ namespace TOKENER
                 if(report.Total!=150 || report.Known!=1 || report.Days.Length!=7)throw new Exception("Claude week");
                 P<RadioButton>("Range14").IsChecked=true;
                 if(report.Total!=375 || report.Known!=2 || report.Days.Length!=14)throw new Exception("Claude fortnight");
-                if(week!=original || P<Button>("GoalFromAnalysis").Visibility==Visibility.Visible)
+                if(week!=original || P<Button>("GoalFromAnalysis").Visibility!=Visibility.Visible || CurrentBudget().Today!=150)
                     throw new Exception("provider budget separation");
                 P<RadioButton>("Range7").IsChecked=true;
                 P<RadioButton>("ReportSource0").IsChecked=true;
                 if(tokenSource!=0 || P<RadioButton>("UsageSource0").IsChecked!=true)throw new Exception("return to Codex");
                 Back();
                 ClearLocalTokens();
+                Console.WriteLine("Provider switching, quota, sync, focus, replay, alerts, budgets and settings verified.");
             }
             if(prefix==".dev/live")
             {
@@ -135,9 +221,17 @@ internal static class ThreeTests
     [STAThread]
     static int Main(string[] args)
     {
+        Program.EnableLongPaths();
         try
         {
             var now=DateTime.UtcNow;
+            if(args.Contains("--tokens"))
+            {
+                var totals=ClaudeTokenUsage.Read(DateTime.Today);
+                Console.WriteLine("Claude files={0}, errors={1}, distinct={2}, in={3}, out={4}, cached={5}",
+                    totals.Files,totals.Issues,totals.Records,totals.Input.Sum(),totals.Output.Sum(),totals.Cache.Sum());
+                return totals.Issues==0 ? 0 : 1;
+            }
             if(args.Contains("--tray"))
             {
                 var tray=System.Threading.Tasks.Task.Run(()=>OtherQuotas.ReadClaude(true,true)).Result;
@@ -195,7 +289,7 @@ internal static class ThreeTests
             File.Delete(file.FullName);
             var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
             Visuals.Initialize();
-            var prefs=new Preferences {Animations=false,PetEnabled=false};
+            var prefs=new Preferences {Animations=false,PetEnabled=false,StoragePath=".dev/test-preferences.json"};
             Visuals.ApplyAppearance(prefs);
             Motion.Enabled=false;
             var meter=new Meter(prefs);

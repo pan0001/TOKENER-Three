@@ -43,27 +43,33 @@ namespace TOKENER
             public long Input,Output,Cache;
         }
 
-        static IEnumerable<FileInfo> Sources(DirectoryInfo dir,int depth,bool desktop)
+        // Isolate inaccessible subdirectories. A long subagent path in one
+        // project must never prevent discovery of the remaining projects.
+        static void Sources(DirectoryInfo dir,int depth,bool desktop,List<FileInfo> files,ref int errors)
         {
-            if(!TokenSeries.Safe(dir))yield break;
-            foreach(var file in TokenSeries.Under(dir,"*.jsonl"))
+            if(!TokenSeries.Safe(dir))return;
+            try
             {
-                string name=Path.GetFileNameWithoutExtension(file.Name);
-                if(name=="audit" || Guid.TryParse(name,out _) ||
-                    name.StartsWith("agent-",StringComparison.Ordinal) ||
-                    (desktop && name.StartsWith("local_",StringComparison.Ordinal)))
-                    yield return file;
+                foreach(var file in TokenSeries.Under(dir,"*.jsonl"))
+                {
+                    string name=Path.GetFileNameWithoutExtension(file.Name);
+                    if(name=="audit" || Guid.TryParse(name,out _) ||
+                        name.StartsWith("agent-",StringComparison.Ordinal) ||
+                        (desktop && name.StartsWith("local_",StringComparison.Ordinal)))
+                        files.Add(file);
+                }
+                if(depth<=0)return;
+                foreach(var child in dir.EnumerateDirectories())
+                {
+                    if(!TokenSeries.Safe(child) || child.Name=="skills-plugin" || child.Name=="outputs" ||
+                        child.Name=="uploads" || child.Name=="tool-results" || child.Name=="artifacts")continue;
+                    if(!desktop && depth<3 && child.Name!="subagents" && !Guid.TryParse(child.Name,out _)) continue;
+                    if(desktop && depth<=2 && !child.Name.StartsWith("local_",StringComparison.Ordinal)
+                        && !Guid.TryParse(child.Name,out _) && child.Name!="subagents")continue;
+                    Sources(child,depth-1,desktop,files,ref errors);
+                }
             }
-            if(depth<=0)yield break;
-            foreach(var child in dir.EnumerateDirectories())
-            {
-                if(!TokenSeries.Safe(child) || child.Name=="skills-plugin" || child.Name=="outputs" ||
-                    child.Name=="uploads" || child.Name=="tool-results" || child.Name=="artifacts")continue;
-                if(!desktop && depth<3 && child.Name!="subagents" && !Guid.TryParse(child.Name,out _)) continue;
-                if(desktop && depth<=2 && !child.Name.StartsWith("local_",StringComparison.Ordinal)
-                    && !Guid.TryParse(child.Name,out _) && child.Name!="subagents")continue;
-                foreach(var file in Sources(child,depth-1,desktop))yield return file;
-            }
+            catch(Exception){errors++;}
         }
 
         static Sample Project(string line,DataContractJsonSerializer json,bool audit,bool requireDesktop,out bool summary)
@@ -109,7 +115,12 @@ namespace TOKENER
                         string line;
                         while((line=reader.ReadLine())!=null)
                         {
-                            if(line.Length>8*1024*1024){data.Issues++;continue;}
+                            if(line.Length>8*1024*1024)
+                            {
+                                if(line.Contains("\"usage\"") && (line.Contains("\"assistant\"") ||
+                                    (audit && line.Contains("\"result\""))))data.Issues++;
+                                continue;
+                            }
                             try
                             {
                                 var row=Project(line,json,audit,requireDesktop,out bool summary);
@@ -142,7 +153,7 @@ namespace TOKENER
             void Append(string folder,int depth,bool desktop)
             {
                 if(!Path.IsPathRooted(folder) || folder.StartsWith(@"\\",StringComparison.Ordinal))return;
-                try{files.AddRange(Sources(new DirectoryInfo(folder),depth,desktop));}
+                try{Sources(new DirectoryInfo(@"\\?\"+Path.GetFullPath(folder)),depth,desktop,files,ref errors);}
                 catch(Exception){errors++;}
             }
             Append(Path.Combine(config,"projects"),3,false);

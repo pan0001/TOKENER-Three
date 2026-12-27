@@ -10,7 +10,7 @@ namespace TOKENER
 {
     internal sealed partial class Meter
     {
-        // The original week, budget, alerts and account revision belong to Codex.
+        // The original week and account revision belong to Codex.
         // Local sources are independent and scoped to this Windows profile.
         int tokenSource,localGeneration;
         readonly TokenSeries[] localSeries=new TokenSeries[3];
@@ -38,30 +38,39 @@ namespace TOKENER
         static int ServiceAt(double x,double width) =>
             width>0 ? Math.Max(0,Math.Min(2,(int)(3*x/width))) : 0;
 
-        void OpenService()
+        void OpenService(bool preferences=false)
         {
-            if(!dialogOpen && !prefs.Presenting && prefs.Shows("Tokens"))
+            if(!dialogOpen && !prefs.Presenting)
             {
                 int index=ServiceAt(Mouse.GetPosition(surface).X,surface.ActualWidth);
-                if(!panel.IsVisible || index!=tokenSource)
+                if(!panel.IsVisible || index!=tokenSource || (preferences && !settings))
                 {
                     SelectSource(index);
-                    Open(false);
+                    Open(preferences);
                     return;
                 }
             }
-            Toggle(false);
+            Toggle(preferences);
         }
 
         void SelectSource(int index)
         {
             if(tokenSource==index)return;
             tokenSource=index;
+            selectingMode=true;
+            try { ((RadioButton)P<System.Windows.Controls.Primitives.UniformGrid>("Mode").Children[Options.Mode]).IsChecked=true; }
+            finally { selectingMode=false; }
+            ResetReplayView();
+            ClearRecent();
+            foreach(var strip in strips)strip.Reset();
+            Motion.Top(P<ScrollViewer>("DetailScroll"));
+            Motion.Top(P<ScrollViewer>("DayScroll"));
             P<RadioButton>("UsageSource"+index).IsChecked=true;
             P<RadioButton>("ReportSource"+index).IsChecked=true;
             TokenChart.Clear(panel,true);
             TokenChart.Clear(panel,false);
             monthKey=selectedDay=0;
+            Render();
             DrawWeek();
             if(index!=0)FetchLocalTokens();
             else if(panel.IsVisible && readingStats)FetchWeek();
@@ -81,15 +90,19 @@ namespace TOKENER
             }
         }
 
-        async void FetchLocalTokens(bool force=false,bool desktopBackground=false)
+        async void FetchLocalTokens(bool force=false,bool desktopBackground=false,int backgroundIndex=0)
         {
-            int index=desktopBackground ? 2 : tokenSource;
+            int index=backgroundIndex!=0 ? backgroundIndex : desktopBackground ? 2 : tokenSource;
             if(index==0 || localBusy[index] || prefs.Presenting || !prefs.Shows("Tokens"))return;
-            if(desktopBackground)
+            if(backgroundIndex!=0)
             {
-                if(!prefs.Shows("ClaudeTray"))return;
+                if(!HasGoals(index) || !prefs.For(index).GoalAlerts)return;
             }
-            else if(!panel.IsVisible || (page!=View.Details && !analyzing))return;
+            else if(desktopBackground)
+            {
+                if(!prefs.Shows("ClaudeTray") && !(HasGoals(2) && prefs.Claude.GoalAlerts))return;
+            }
+            else if(!panel.IsVisible || (!readingStats && page!=View.SyncPage))return;
             DateTime day=DateTime.Today;
             if(!force && localSeries[index]?.End==day && (DateTime.UtcNow-localChecked[index]).TotalSeconds<60)return;
             localBusy[index]=true;
@@ -107,7 +120,8 @@ namespace TOKENER
             else localSeries[index].Issues=value.Issues;
             localChecked[index]=DateTime.UtcNow;
             if(index==tokenSource)DrawWeek();
-            if(index==2 && !ReferenceEquals(value,prior))Render();
+            CheckBudget(index);
+            if(!ReferenceEquals(value,prior) && (index==2 || index==tokenSource))Render();
         }
 
         long? ClaudeToday => prefs.Shows("Tokens") && localSeries[2]?.End==DateTime.Today ?
@@ -123,7 +137,6 @@ namespace TOKENER
             P<TextBlock>("UsagePeriod").Text=Ui.T("近 "+length+" 天 Token 用量","Token usage · "+length+" days");
             System.Windows.Automation.AutomationProperties.SetName(P<Canvas>("Plot"),P<TextBlock>("UsagePeriod").Text);
             TokenChart.Draw(panel,days?.Skip(Math.Max(0,days.Length-length)).ToArray(),ActiveEnd,ActiveLoading,ActiveError,false,ActiveInk);
-            DesktopLimits(false,length);
             SourceNote("Usage",length);
             if(tokenSource==2)
             {
@@ -137,15 +150,15 @@ namespace TOKENER
 
         // Quota percentages are separate from the token series and never
         // participate in totals, averages, CSV exports or budget alerts.
-        void DesktopLimits(bool analytics,int length)
+        void ReportLimits(int length)
         {
-            var box=P<StackPanel>(analytics?"DesktopHistory":"DesktopLimits");
+            var box=P<StackPanel>("DesktopHistory");
             box.Children.Clear();
-            box.ShowPart(tokenSource==2);
-            if(tokenSource!=2)return;
+            box.ShowPart(tokenSource!=0);
+            if(tokenSource==0)return;
             var muted=Visuals.Brush("Muted");
             var fg=Visuals.Brush("Text");
-            var ink=SystemParameters.HighContrast ? Visuals.Brush("Short") : Orange;
+            var ink=ActiveInk;
             TextBlock Label(string title,bool strong=false) => new TextBlock {
                 Text=title,FontSize=strong?13:12,Foreground=strong?fg:muted,
                 FontWeight=strong?FontWeights.SemiBold:FontWeights.Normal,VerticalAlignment=VerticalAlignment.Center
@@ -160,10 +173,11 @@ namespace TOKENER
                 container.Children.Add(end);
                 return container;
             }
-            var last=claude.Current==null ? Ui.T("等待同步","Pending") :
-                claude.At.ToLocalTime().ToString("HH:mm")+(claude.Snapshot?Ui.T(" · 截图"," · screenshot"):
-                claude.FromPanel?Ui.T(" · 用量页"," · Usage page"):Ui.T(" · 本机同步"," · synced"));
-            box.Children.Add(Line(Ui.T("Claude 桌面版 · 已用额度","Claude Desktop · quota used"),last));
+            var service=ActiveReading;
+            var last=service.Current==null ? Ui.T("等待同步","Pending") :
+                service.At.ToLocalTime().ToString("HH:mm")+(service.Snapshot?Ui.T(" · 截图"," · screenshot"):
+                service.FromPanel?Ui.T(" · 用量页"," · Usage page"):Ui.T(" · 已同步"," · synced"));
+            box.Children.Add(Line(ActiveName+Ui.T(" · 已用额度"," · quota used"),last));
             void Bar(string label,QuotaWindow value)
             {
                 bool known=value!=null && !QuotaRow.Expired(value);
@@ -182,9 +196,9 @@ namespace TOKENER
                 line.Children.Add(track);
                 box.Children.Add(line);
             }
-            Bar(Ui.T("当前会话","5-hour limit"),claude.Five);
-            Bar(Ui.T("每周总额","All models · 7d"),claude.Week);
-            if(!analytics)return;
+            Bar(Ui.T("5 小时","5-hour limit"),service.Five);
+            Bar(Ui.T("每周总额","Weekly total"),service.Week);
+            if(tokenSource!=2)return;
             var rows=claude.History.Where(t=>t.Time.Date>=ActiveEnd.Date.AddDays(1-length) && t.Time.Date<=ActiveEnd.Date)
                 .GroupBy(t=>t.Time.Date).Select(g=>g.Last()).OrderByDescending(t=>t.Time).ToArray();
             if(rows.Length==0)return;

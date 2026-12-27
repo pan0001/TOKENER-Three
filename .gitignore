@@ -12,6 +12,7 @@
 !src/OtherQuotas.cs
 !src/ThreeRings.cs
 !src/TokenViews.cs
+!src/ProviderView.cs
 !src/LocalTokenUsage.cs
 !src/ClaudeTokenUsage.cs
 !tests/
