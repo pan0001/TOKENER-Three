@@ -104,12 +104,13 @@ namespace TOKENER
                 // This is a short-lived, quota-only Go process. Leave user
                 // overrides intact and never change the desktop environment.
                 if(start.EnvironmentVariables["GOMAXPROCS"]==null)start.EnvironmentVariables["GOMAXPROCS"]="2";
-                if(start.EnvironmentVariables["GOMEMLIMIT"]==null)start.EnvironmentVariables["GOMEMLIMIT"]="128MiB";
+                if(start.EnvironmentVariables["GOMEMLIMIT"]==null)start.EnvironmentVariables["GOMEMLIMIT"]="88MiB";
+                if(start.EnvironmentVariables["GOGC"]==null)start.EnvironmentVariables["GOGC"]="45";
                 using(var proc=Process.Start(start))
                 {
                     proc.StandardInput.Close();
                     var output=proc.StandardOutput.ReadToEndAsync();
-                    var drain=proc.StandardError.BaseStream.CopyToAsync(Stream.Null);
+                    var drain=proc.StandardError.BaseStream.CopyToAsync(Stream.Null,4096);
                     if(!proc.WaitForExit(25000))
                     {
                         try{proc.Kill();}catch(InvalidOperationException){}
