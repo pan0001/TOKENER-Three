@@ -1,0 +1,565 @@
+--- a/src/App.cs
++++ b/src/App.cs
+@@ -56,7 +56,9 @@
+                             return;
+                         }
+                         meter = new Meter(options);
++                        meter.ImportSnapshot(args);
+                         meter.Start(open || onboarding);
++                        if(args.Contains("/verify")) meter.VerifyStartup();
+                     };
+                     var a = ThreadPool.RegisterWaitForSingleObject(stop, (s,t) => app.Dispatcher.BeginInvoke(new Action(app.Shutdown)), null, -1, true);
+                     var b = ThreadPool.RegisterWaitForSingleObject(activate, (s,t) => app.Dispatcher.BeginInvoke(new Action(() => meter?.Open(false))), null, -1, false);
+@@ -148,14 +150,14 @@
+             popup.IsVisibleChanged += (s,e) => { if (!popup.IsVisible) pet?.AvoidWindows(panel,popup); };
+             SetupConfirmation();
+             panel.PreviewKeyDown += PanelKey;
+-            P<Button>("Refresh").Click += (s,e) => Refresh();
++            P<Button>("Refresh").Click += (s,e) => RefreshAll();
+             P<Button>("Login").Click += (s,e) => SignIn();
+             P<Button>("WelcomeSettings").Click += (s,e) => {
+                 P<RadioButton>("TabGeneral").IsChecked=true;
+                 EnterPage(View.Preferences);
+             };
+             P<Button>("Settings").Click += (s,e) => EnterPage(View.Preferences);
+-            P<Button>("Coffee").Click += (s,e) => EnterPage(View.CoffeePage);
++            P<Button>("Coffee").ShowPart(false);
+             P<Button>("CoffeeBack").Click += (s,e) => Back();
+             P<Button>("CoffeeClose").Click += (s,e) => ClosePanel();
+             P<Button>("ShowCards").Click += (s,e) => {
+@@ -185,7 +187,7 @@
+                     P<StackPanel>("LookOptions").ShowPart(look);
+                     P<Button>("Defaults").ShowPart(look || tab.Name=="TabBar" || tab.Name=="TabDetail");
+                     P<TextBlock>("Version").ShowPart(tab.Name=="TabGeneral");
+-                    P<Button>("Uninstall").ShowPart(tab.Name=="TabGeneral");
++                    P<Button>("Uninstall").ShowPart(false);
+                     P<Button>("Defaults").Content = look ? Ui.T("恢复默认外观","Reset style") : Ui.T("恢复默认显示","Reset display");
+                     P<StackPanel>("GeneralOptions").ShowPart(tab.Name == "TabGeneral");
+                     int next=tabs.Children.IndexOf(tab);
+@@ -287,7 +289,7 @@
+             panel.Language=badge.Language=popup.Language=readingTip.Popup.Language=language;
+             P<TextBlock>("Version").Text=Ui.T("版本 ","v")+Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
+             P<Button>("PlannerSecondary").Width=Ui.En ? 136 : 112;
+-            B<TextBlock>("Balance").MaxWidth=Ui.En ? 132 : 100;
++            P<TextBlock>("Version").Text+=" · "+Ui.T("三环版","Three rings");
+         }
+ 
+         Action validateAlerts;
+@@ -373,7 +375,7 @@
+             {
+                 // The native badge may still have its wider layout or be hidden. Sample only
+                 // the live ring canvas, centered in the preview independently of that window.
+-                double side=ringsPreview.Viewbox.Width*Zoom;
++                double side=35*Zoom;
+                 ringsPreview.Viewport=new Rect((bar.Width-side)/2,(bar.Height-side)/2,side,side);
+             }
+             bar.Fill=appearance.Fill=ringsOnly ? ringsPreview : badgePreview;
+@@ -411,8 +413,8 @@
+             month.IsChecked=prefs.Shows("Month") && prefs.Shows("Tokens");
+             month.IsEnabled=prefs.Shows("Tokens");
+             month.Content=Ui.En ? (prefs.MonthlyGoal>0 ? "Monthly budget" : "Monthly estimate")+
+-                (prefs.Format==2 ? " in readings" : " on inner ring") :
+-                (prefs.Format==2 ? "显示" : "内环显示")+(prefs.MonthlyGoal>0 ? "每月个人预算" : "本月估算");
++                (" in details") :
++                ("详情显示")+(prefs.MonthlyGoal>0 ? "每月个人预算" : "本月估算");
+             P<CheckBox>("QuickCredits").ShowPart(amount);
+             P<CheckBox>("QuickCredits").Content=has ? Ui.T("悬停提示显示具体余额","Credit balance on hover") : Ui.T("任务栏显示具体余额","Credit balance on taskbar");
+             P<CheckBox>("QuickCredits").IsChecked=!prefs.MaskBalance;
+@@ -427,17 +429,17 @@
+             P<TextBlock>("PaletteTitle").Text=has ? (prefs.Format==2 ? Ui.T("进度条与图表配色","Bar and chart colors") : Ui.T("圆环与图表配色","Ring and chart colors")) : Ui.T("图表配色","Chart colors");
+             for (int i=1;i<=2;i++)
+             {
+-                P<TextBlock>("RingLabel"+i).ShowPart(has && prefs.Format!=2);
+-                P<Border>("RingControl"+i).ShowPart(has && prefs.Format!=2);
+-            }
+-            P<TextBlock>("FormatTitle").ShowPart(has);
+-            ((Border)P<UniformGrid>("Format").Parent).ShowPart(has);
+-            P<CheckBox>("OptLabels").ShowPart(has);
++                P<TextBlock>("RingLabel"+i).ShowPart(prefs.Format!=2);
++                P<Border>("RingControl"+i).ShowPart(prefs.Format!=2);
++            }
++            P<TextBlock>("FormatTitle").ShowPart(true);
++            ((Border)P<UniformGrid>("Format").Parent).ShowPart(true);
++            P<CheckBox>("OptLabels").ShowPart(true);
+             P<CheckBox>("OptMonth").ShowPart(canEstimate);
+         }
+ 
+-        double Zoom => prefs.BadgeSize==0 ? .875 : prefs.BadgeSize==2 ? 1.125 : 1;
+-        double RingStroke => prefs.Weight==0 ? 2.5 : prefs.Weight==2 ? 4.6 : 4;
++        double Zoom => prefs.BadgeSize==0 ? .875 : prefs.BadgeSize==2 ? 1.05 : 1;
++        double RingStroke => prefs.Weight==0 ? 2.1 : prefs.Weight==2 ? 3.45 : 2.85;
+ 
+         Alerts alerts = new Alerts();
+         readonly Window popup = Visuals.Load<Window>("Alert.xaml");
+@@ -622,7 +624,7 @@
+         internal Tray CreateTray()
+         {
+             void Dispatch(Action action) => panel.Dispatcher.BeginInvoke(action);
+-            return new Tray(()=>Dispatch(()=>Open(false)),()=>Dispatch(Refresh),
++            return new Tray(()=>Dispatch(()=>Open(false)),()=>Dispatch(RefreshAll),
+                 ()=>Dispatch(()=>Open(true)),()=>Dispatch(()=>{
+                     var option=P<CheckBox>("OptBadge");
+                     option.IsChecked=!prefs.Shows("Badge");
+@@ -653,6 +655,7 @@
+             Motion.Enabled=prefs.Animations;
+             ConfigureSessions();
+             clock.Start();
++            PollOthers(DateTime.UtcNow);
+             petStarted=true;
+             SyncPet();
+             Refresh();
+@@ -765,6 +768,7 @@
+         void Tick()
+         {
+             var now = DateTime.UtcNow;
++            PollOthers(now);
+             if (popup.IsVisible && (now >= hideAt || (!preview && Muted(now))))
+                 alertMotion.Hide(popup);
+             if (QuotaReader.AllowSessions && now>=retryWatcher && (watcher==null || Interlocked.Exchange(ref watcherFailed,0)!=0))
+@@ -1108,50 +1112,12 @@
+             var outer=pair ? p : weeklyOnly ? null : only;
+             var inner=monthly ? budget : pair ? s : weeklyOnly ? only : null;
+             ObservePet(outer,inner,monthly);
+-            DrawRing("Outer",outer,13.5);
+-            DrawRing("Inner",inner,pair || monthly ? 8.5 : 13.5,
+-                placeholder: monthly && budget==null);
+             RenderMonth(monthly,customMonth,estimate,budget);
+-            B<Canvas>("Rings").Opacity = local ? .7 : 1;
+-            var box = B<Viewbox>("RingBox");
+-            box.ShowPart(windows && prefs.Format != 2);
+-            box.Margin = new Thickness(0,0,prefs.Format == 1 ? 0 : 7,0);
+-            P<CheckBox>("OptLabels").IsEnabled = prefs.Format != 1;
+-            B<StackPanel>("Percentages").ShowPart(windows && prefs.Format != 1);
+-            var balance = B<TextBlock>("Balance");
+-            balance.ShowPart(!windows);
+             bool masked=credits && prefs.MaskBalance && data.Credits!="不限" && data.Credits!="可用";
+             RenderMembership(p,s,credits,budget!=null);
+-            balance.Text = credits ? (masked ? Ui.T("点数 •••","Credits •••") : Ui.En ? Ui.Display(data.Credits)+" credits" : "点数 " + data.Credits) : data == null || signingIn ? Ui.T("同步中","Syncing") : data.NeedsLogin ? Ui.T("登录","Sign in") : "—";
+-            balance.Opacity = local ? .7 : 1;
+-            bool two = pair || monthly;
+-            bool preferSecond = s != null && (prefs.Mode == 2 || p == null);
+-            P<TextBlock>("PaletteName").Text=Visuals.PaletteName(prefs.Palette);
+-            var zoom = B<ScaleTransform>("BadgeZoom");
+-            zoom.ScaleX = zoom.ScaleY = Zoom;
+-            double baseWidth = !windows ? (credits ? (Ui.En ? 144 : 112) : 68) : prefs.Format == 1 ? 44 :
+-                (two ? 106 : 110) - (prefs.Format == 2 ? 39 : 0) - (prefs.Shows("Labels") ? 0 : 20);
+-            badge.Width = Math.Ceiling(baseWidth * Zoom);
+-            UpdateBadgePreviews(windows && prefs.Format==1);
+             bool showReading=prefs.Shows("Badge");
+-            P<TextBlock>("BarPreviewHint").Text=!showReading ? Ui.T("已隐藏，可从系统托盘打开","Hidden · open from the system tray") :
+-                windows && prefs.Format==1 ? Ui.T("仅显示额度圆环","Quota rings only") : windows && prefs.Format==2 ? Ui.T("仅显示剩余数字","Percentages only") :
+-                windows ? (monthly ? Ui.T("外环为额度，内环为月预算","Outer · quota, inner · monthly budget") : pair ? Ui.T("双环与剩余百分比","Both rings and percentages") : Ui.T("显示当前周期剩余额度","Current quota remaining")) :
+-                credits ? Ui.T("显示点数余额","Credit balance") : Ui.T("随账号状态更新","Reflects account status");
+-            P<System.Windows.Shapes.Rectangle>("BarPreview").Opacity=showReading ? 1 : .45;
+-            SetLine(1, preferSecond ? s : p, preferSecond ? 2 : 1, !two,weeklyOnly);
+-            B<Grid>("Line2").ShowPart(two);
+-            if (two) SetLine(2, monthly ? budget : s, 2, false,true);
+-            if (monthly)
+-            {
+-                B<TextBlock>("Tag2").Text=customMonth ? Ui.T("预算","Mo") : Ui.T("月估","Est");
+-                B<TextBlock>("Tag2").FontSize=10;
+-                if (!prefs.Shows("Labels"))
+-                {
+-                    B<TextBlock>("Value2").Text=(customMonth ? Ui.T("标","M") : "≈")+QuotaRow.Percent(budget,true);
+-                    B<TextBlock>("Value2").FontSize=10;
+-                }
+-            }
++            var limiting=ServiceReading.Limiting(barP,barS);
++            RenderServices(limiting,local,showReading);
+             string WindowLine(QuotaWindow value,int n,bool times)
+             {
+                 string line="\n"+QuotaRow.Duration(value,n,false)+Ui.T("剩余  ","  ")+QuotaRow.Percent(value,false);
+@@ -1170,12 +1136,14 @@
+                 data.UpdatedUtc.ToLocalTime().Date == DateTime.Today ? "HH:mm:ss" : "M/d HH:mm") : "";
+             if (local) notes += Ui.T("\n本地记录  ","\nLocal reading  ") + timestamp;
+             if (planner.Active!=null && prefs.Shows("Planner")) notes+=Ui.T("\n专注至 ","\nFocus until ")+ClockTime(planner.Active.Deadline);
+-            string summary=Periods(prefs.Shows("Time"))+monthNote+notes;
++            if(claude.Snapshot) notes+="\n"+Ui.T("* Claude 为截图读数，非实时 · ","* Claude screenshot · ")+claude.At.ToLocalTime().ToString("HH:mm");
++            else if(claude.FromPanel) notes+="\n"+Ui.T("Claude 用量页 · ","Claude usage page · ")+claude.At.ToLocalTime().ToString("HH:mm");
++            string summary=ServiceSummary(limiting)+"\nCodex · "+Periods(prefs.Shows("Time"))+monthNote+notes;
+             if (!Equals(AutomationProperties.GetName(surface), summary)) AutomationProperties.SetName(surface,summary);
+             bool tips=prefs.Shows("Tooltip");
+-            if (tips && windows && showReading)
+-            {
+-                readingTip.Update(prefs,Ui.Display(data.Plan),summary,notes,barP,barS,monthly,budget);
++            if (tips && showReading)
++            {
++                readingTip.Update(prefs,Ui.Display(data?.Plan),summary,notes,barP,barS,monthly,budget,google,claude);
+                 surface.ToolTip=readingTip.Popup;
+             }
+             else
+@@ -1184,7 +1152,7 @@
+                 surface.ToolTip=tips ? summary : null;
+             }
+             // NotifyIcon accepts at most 63 characters. Preserve both readings there.
+-            UpdateTray(tips ? Periods(false)+monthNote+notes : null);
++            UpdateTray(tips ? ServiceSummary(limiting) : null);
+             P<Border>("PlanBox").ShowPart(prefs.Shows("Plan") && !String.IsNullOrEmpty(data?.Plan));
+             P<TextBlock>("Plan").Text = Ui.Display(data?.Plan) ?? "";
+             P<TextBlock>("Plan").MaxWidth=ContentWidth-(prefs.Shows("Inbox") ? 259 : 221);
+@@ -1244,7 +1212,7 @@
+             box.ShowPart(enabled);
+             var option=P<CheckBox>("OptMonth");
+             option.IsEnabled=prefs.Shows("Tokens");
+-            option.Content=prefs.MonthlyGoal>0 ? Ui.T("单周期时显示月预算内环","Monthly budget ring for single limits") : Ui.T("单周期时显示月估内环","Monthly estimate ring for single limits");
++            option.Content=prefs.MonthlyGoal>0 ? Ui.T("详情显示月预算","Monthly budget in details") : Ui.T("详情显示本月估算","Monthly estimate in details");
+             if (!enabled) return;
+ 
+             P<TextBlock>("MonthTitle").Text=custom ? Ui.T("本月个人预算剩余","Monthly budget left") : Ui.T("本月 Token 预算（估算）","Estimated monthly token budget");
+@@ -1279,24 +1247,6 @@
+         }
+ 
+         static readonly DoubleCollection PendingDashes = new DoubleCollection { 1, 1 };
+-        void DrawRing(string name, QuotaWindow window, double radius, bool placeholder=false)
+-        {
+-            var path = B<System.Windows.Shapes.Path>(name);
+-            bool available = window != null && !QuotaRow.Expired(window);
+-            var track = B<System.Windows.Shapes.Ellipse>(name + "Track");
+-            track.ShowPart(window != null || placeholder);
+-            track.StrokeDashArray = placeholder ? PendingDashes : null;
+-            track.StrokeThickness = path.StrokeThickness = RingStroke;
+-            track.Width = track.Height = 2*radius + RingStroke;
+-            Canvas.SetLeft(track,16-track.Width/2);
+-            Canvas.SetTop(track,16-track.Height/2);
+-            bool low = available && window.IsLow;
+-            path.Stroke = track.Stroke = Visuals.Brush(placeholder ? "BarText" : name + (low ? "Low" : ""));
+-            track.Opacity = placeholder ? .35 : !available ? .07 : low ? .40 : .21;
+-            double fraction = available ? 1 - window.UsedPercent / 100 : 0;
+-            Motion.Ring(path,radius,fraction,available,prefs.Counterclockwise);
+-        }
+-
+         internal static void PaintArc(System.Windows.Shapes.Path path,double fraction)
+         {
+             var shape=(Tuple<double,bool>)path.Tag;
+@@ -1320,21 +1270,5 @@
+             path.Data = arc;
+         }
+ 
+-        void SetLine(int line, QuotaWindow value, int index, bool large,bool inner)
+-        {
+-            var tag = B<TextBlock>("Tag" + line);
+-            var percent = B<TextBlock>("Value" + line);
+-            tag.Text = value == null && large ? "" : QuotaRow.Duration(value, index, true);
+-            tag.ShowPart(prefs.Shows("Labels"));
+-            tag.FontSize = large ? 12 : 11;
+-            percent.FontSize = large ? 14 : 12;
+-            percent.Width = large ? 38 : 34;
+-            percent.Margin = new Thickness(!prefs.Shows("Labels") || (large && value == null) ? 0 : 20,0,0,0);
+-            percent.Text = QuotaRow.Percent(value, true);
+-            percent.Opacity = data?.Source == "本地记录" ? .7 : 1;
+-            percent.Foreground = Visuals.Brush(value != null && value.IsLow && !QuotaRow.Expired(value)
+-                ? (inner ? "WeeklyAlert" : "BarAlert") : "BarText");
+-        }
+     }
+ }
+-
+--- a/src/Badge.xaml
++++ b/src/Badge.xaml
+@@ -21,26 +21,32 @@
+     </Button.Template>
+     <StackPanel Name="Indicator" Orientation="Horizontal" VerticalAlignment="Center">
+       <StackPanel.LayoutTransform><ScaleTransform x:Name="BadgeZoom"/></StackPanel.LayoutTransform>
+-      <Viewbox Name="RingBox" Width="32" Height="32" Margin="0,0,7,0">
++      <Viewbox Name="RingBox" Width="35" Height="35" Margin="0,0,7,0">
+         <Canvas Name="Rings" Width="32" Height="32" UseLayoutRounding="False">
+-          <Ellipse Name="OuterTrack" Width="31" Height="31" Canvas.Left=".5" Canvas.Top=".5" Stroke="{DynamicResource Outer}" StrokeThickness="4" Opacity=".20"/>
+-          <Ellipse Name="InnerTrack" Width="21" Height="21" Canvas.Left="5.5" Canvas.Top="5.5" Stroke="{DynamicResource Inner}" StrokeThickness="4" Opacity=".20"/>
+-          <Path Name="Outer" Stroke="{DynamicResource Outer}" StrokeThickness="4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+-          <Path Name="Inner" Stroke="{DynamicResource Inner}" StrokeThickness="4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+-          <Ellipse Name="FocusTrack" Width="8" Height="8" Canvas.Left="12" Canvas.Top="12" Stroke="{DynamicResource BarText}" StrokeThickness="1.55" Visibility="Collapsed" Opacity=".24"/>
+-          <Path Name="FocusArc" Stroke="{DynamicResource BarText}" StrokeThickness="1.55" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Visibility="Collapsed"/>
++          <Ellipse Name="OuterTrack" Opacity=".23"/>
++          <Path Name="Outer" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
++          <Canvas Name="GoogleRing" Width="32" Height="32" UseLayoutRounding="False"/>
++          <Ellipse Name="InnerTrack" Opacity=".23"/>
++          <Path Name="Inner" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
++          <Ellipse Name="FocusTrack" Width="5" Height="5" Canvas.Left="13.5" Canvas.Top="13.5" Stroke="{DynamicResource BarText}" StrokeThickness="1" Visibility="Collapsed" Opacity=".24"/>
++          <Path Name="FocusArc" Stroke="{DynamicResource BarText}" StrokeThickness="1" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Visibility="Collapsed"/>
+         </Canvas>
+       </Viewbox>
+-      <TextBlock Name="Balance" Visibility="Collapsed" MaxWidth="100" FontSize="13" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" VerticalAlignment="Center"/>
+-      <StackPanel Name="Percentages" VerticalAlignment="Center">
+-        <Grid x:Name="Line1">
+-          <TextBlock Name="Tag1" Text="5h" Width="21" VerticalAlignment="Center" HorizontalAlignment="Left" FontSize="11" Opacity=".83"/>
+-          <TextBlock Name="Value1" Margin="20,0,0,0" Width="34" TextAlignment="Right" Text="—" FontSize="12" FontWeight="SemiBold"/>
+-        </Grid>
+-        <Grid x:Name="Line2">
+-          <TextBlock Name="Tag2" Text="7d" Width="21" VerticalAlignment="Center" HorizontalAlignment="Left" FontSize="11" Opacity=".83"/>
+-          <TextBlock Name="Value2" Margin="20,0,0,0" Width="34" TextAlignment="Right" Text="—" FontSize="12" FontWeight="SemiBold"/>
+-        </Grid>
++      <StackPanel Name="Percentages" VerticalAlignment="Center" TextBlock.FontSize="10.5"
++                  TextBlock.FontFamily="Segoe UI, Microsoft YaHei UI" TextBlock.LineHeight="12"
++                  TextBlock.LineStackingStrategy="BlockLineHeight" Typography.NumeralAlignment="Tabular">
++        <StackPanel Orientation="Horizontal" Height="12">
++          <TextBlock Name="Tag1" Width="38" Opacity=".9" Text="Codex"/>
++          <TextBlock Name="Value1" Width="34" TextAlignment="Right" Text="—" FontWeight="SemiBold"/>
++        </StackPanel>
++        <StackPanel Orientation="Horizontal" Height="12">
++          <TextBlock Name="Tag2" Width="38" Opacity=".9" Text="Gemini"/>
++          <TextBlock Name="Value2" Width="34" TextAlignment="Right" Text="—" FontWeight="SemiBold"/>
++        </StackPanel>
++        <StackPanel Orientation="Horizontal" Height="12">
++          <TextBlock Name="Tag3" Width="38" Opacity=".9" Text="Claude"/>
++          <TextBlock Name="Value3" Width="34" TextAlignment="Right" Text="—" FontWeight="SemiBold"/>
++        </StackPanel>
+       </StackPanel>
+     </StackPanel>
+   </Button>
+--- a/src/Panel.xaml
++++ b/src/Panel.xaml
+@@ -312,6 +312,33 @@
+          </Grid>
+          <ScrollViewer Name="DetailScroll" Style="{StaticResource PageScroll}">
+            <StackPanel Margin="6,0">
++             <Border Background="{DynamicResource Tint}" CornerRadius="14" Padding="13,9" Margin="0,1,0,7">
++               <StackPanel>
++                 <Grid>
++                   <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="58"/><ColumnDefinition Width="58"/></Grid.ColumnDefinitions>
++                   <Grid.RowDefinitions><RowDefinition Height="21"/><RowDefinition Height="24"/><RowDefinition Height="24"/></Grid.RowDefinitions>
++                   <TextBlock Name="GroupCaption" FontSize="12" Foreground="{DynamicResource Muted}"/>
++                   <TextBlock Grid.Column="1" FontSize="12" HorizontalAlignment="Right" Foreground="{DynamicResource Muted}" Text="5h"/>
++                   <TextBlock Grid.Column="2" FontSize="12" HorizontalAlignment="Right" Foreground="{DynamicResource Muted}" Text="7d"/>
++                   <StackPanel Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Center">
++                     <UniformGrid Rows="2" Columns="2" Width="10" Height="10" Margin="0,0,8,0">
++                       <Ellipse Fill="#4285F4"/><Ellipse Fill="#EA4335"/><Ellipse Fill="#34A853"/><Ellipse Fill="#FBBC05"/>
++                     </UniformGrid>
++                     <TextBlock FontSize="13" FontWeight="SemiBold" Text="Antigravity · Gemini"/>
++                   </StackPanel>
++                   <StackPanel Grid.Row="2" Orientation="Horizontal" VerticalAlignment="Center">
++                     <Ellipse Fill="#F18350" Width="10" Height="10" Margin="0,0,8,0"/>
++                     <TextBlock FontSize="13" FontWeight="SemiBold" Text="Claude Desktop"/>
++                   </StackPanel>
++                   <TextBlock Name="AgFive" Grid.Row="1" Grid.Column="1" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
++                   <TextBlock Name="AgWeek" Grid.Row="1" Grid.Column="2" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
++                   <TextBlock Name="ClFive" Grid.Row="2" Grid.Column="1" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
++                   <TextBlock Name="ClWeek" Grid.Row="2" Grid.Column="2" FontSize="14" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
++                 </Grid>
++                 <TextBlock Name="ProviderNote" FontSize="11.5" Foreground="{DynamicResource Muted}" Margin="0,5,0,0" TextWrapping="Wrap"/>
++               </StackPanel>
++             </Border>
++             <TextBlock FontWeight="SemiBold" FontSize="13" Text="Codex" Margin="1,5,0,0" Foreground="{DynamicResource Short}"/>
+              <Border Name="MessageBox" Style="{StaticResource Shell}" Margin="0,0,0,5" Padding="0,6,0,9">
+                <StackPanel>
+                  <TextBlock Name="WelcomeTitle" FontSize="21" FontWeight="SemiBold" Margin="0,6,0,7" Visibility="Collapsed"/>
+@@ -329,11 +356,11 @@
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="52"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                  <Grid.RowDefinitions><RowDefinition Height="35"/><RowDefinition Height="35"/><RowDefinition Height="35"/></Grid.RowDefinitions>
+                  <Border Width="41" Height="26" HorizontalAlignment="Left" CornerRadius="9" Background="{DynamicResource Tint}">
+-                   <TextBlock Text="5h" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
++                   <TextBlock Text="CX" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </Border>
+                  <TextBlock Text="{DynamicResource Lang.OuterRing5HourQuotaLeft}" FontSize="{DynamicResource Lang.DetailBodySize}" Grid.Column="1" VerticalAlignment="Center"/>
+                  <Border Width="41" Height="26" Grid.Row="1" HorizontalAlignment="Left" CornerRadius="9" Background="{DynamicResource Tint}">
+-                   <TextBlock Text="7d" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
++                   <TextBlock Text="AG" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </Border>
+                  <TextBlock Text="{DynamicResource Lang.InnerRingWeeklyQuotaLeft}" FontSize="{DynamicResource Lang.DetailBodySize}" Grid.Row="1" Grid.Column="1" VerticalAlignment="Center"/>
+                  <Border Width="41" Height="26" Grid.Row="2" HorizontalAlignment="Left" CornerRadius="9" Background="{DynamicResource Tint}">
+--- a/src/PetRings.cs
++++ b/src/PetRings.cs
+@@ -15,7 +15,7 @@
+         {
+             Inner=inner;
+             Low=window.IsLow;
+-            Label=(inner ? Ui.T("内环","Inner") : Ui.T("外环","Outer"))+" · "+period;
++            Label="Codex · "+period;
+             Amount=QuotaRow.Percent(window,false);
+         }
+ 
+--- a/src/PlannerView.cs
++++ b/src/PlannerView.cs
+@@ -216,8 +216,8 @@
+             var track=B<Ellipse>("FocusTrack");
+             arc.ShowPart(visible);
+             track.ShowPart(visible);
+-            if (visible) Motion.Ring(arc,4,Math.Max(1,CompletedPercent(round,now))/100d,true,prefs.Counterclockwise);
+-            else if (arc.Data!=null) Motion.Ring(arc,4,0,false,prefs.Counterclockwise);
++            if (visible) Motion.Ring(arc,2,Math.Max(1,CompletedPercent(round,now))/100d,true,prefs.Counterclockwise);
++            else if (arc.Data!=null) Motion.Ring(arc,2,0,false,prefs.Counterclockwise);
+             var label=P<TextBlock>("PlannerLabel");
+             label.Text=visible ? Ui.T("专注 ","Focus ")+TimerText(round.Deadline-now) : recap ? Ui.T("查看复盘","View recap") :
+                 planner.Watching ? Ui.T("等待恢复","Waiting for quota") : Ui.T("任务规划","Focus");
+--- a/src/Quota.cs
++++ b/src/Quota.cs
+@@ -204,6 +204,17 @@
+         {
+             var bundled = Bundled();
+             if (bundled != null) return bundled;
++            // Reuse the verified runtime installed by TOKENER without duplicating the binary.
++            string runtime=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
++                @"TOKENER\runtime-0.180.0-x64\codex.exe");
++            if (File.Exists(runtime) && new FileInfo(runtime).Length==412357936)
++            {
++                using (var sha=SHA256.Create())
++                using (var f=File.OpenRead(runtime))
++                    if(BitConverter.ToString(sha.ComputeHash(f)).Replace("-","")==
++                        "1CED3037C27AB68BD7E53E7EF5801293FEA743EC7474B6318D2788C8D0BBF9A2")
++                        return bundledPath=runtime;
++            }
+             // The Store app includes a native CLI but doesn't always add it to Explorer's PATH.
+             const string packages = @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
+             try
+@@ -383,6 +394,9 @@
+                 });
+                 try
+                 {
++                    // Some Windows terminals add a UTF-8 BOM before the first line.
++                    // Keep this prefix off the JSON-RPC initialize message.
++                    if(process.StandardInput.Encoding.GetPreamble().Length>0) process.StandardInput.WriteLine();
+                     process.OutputDataReceived += Receive;
+                     process.BeginErrorReadLine();
+                     process.BeginOutputReadLine();
+@@ -421,11 +435,18 @@
+                 var reply = new TaskCompletionSource<Json>();
+                 int id = ++requestId;
+                 pending = reply;
++#if RING_TEST
++                Console.WriteLine(method+" begin: "+timer.ElapsedMilliseconds+" ms; encoding "+process.StandardInput.Encoding.WebName+", preamble="+process.StandardInput.Encoding.GetPreamble().Length);
++#endif
+                 try
+                 {
+                     if (Dead) return null;
+                     process.StandardInput.WriteLine("{\"id\":" + id + ",\"method\":\"" + method + "\"" + parameters + "}");
+-                    return reply.Task.Wait(Math.Max(0, TimeoutMs - (int)timer.ElapsedMilliseconds)) ? reply.Task.Result : null;
++                    var answer=reply.Task.Wait(Math.Max(0, TimeoutMs - (int)timer.ElapsedMilliseconds)) ? reply.Task.Result : null;
++#if RING_TEST
++                    Console.WriteLine(method+" end: "+timer.ElapsedMilliseconds+" ms; answer="+(answer!=null)+" ok="+(Value(answer,"result")!=null));
++#endif
++                    return answer;
+                 }
+                 // Send is serialized by Query/Usage. Release the raw response between polls.
+                 finally { pending = null; }
+--- a/src/ReadingTip.cs
++++ b/src/ReadingTip.cs
+@@ -29,19 +29,21 @@
+                 ? Visibility.Collapsed : Visibility.Visible;
+             public event PropertyChangedEventHandler PropertyChanged;
+ 
+-            internal Period(QuotaWindow window,int index,Preferences prefs,bool inner,bool month=false)
++            internal Period(QuotaWindow window,int index,Preferences prefs,bool inner,bool month=false,string service="Codex",Brush tint=null)
+             {
+                 Warning=QuotaRow.Warning(window);
+                 bool low=Warning.Length>0;
+                 Label=month ? (prefs.MonthlyGoal>0 ? Ui.T("本月预算","Monthly budget") : Ui.T("本月估算","Monthly estimate")) : QuotaRow.Duration(window,index,false);
++                if(!month) Label=service+" · "+Label;
+                 Value=QuotaRow.Percent(window,false);
+-                Color=Visuals.Brush(window==null ? "Muted" : (inner ? "Long" : "Short")+(low ? "Low" : ""));
++                Color=tint ?? Visuals.Brush(window==null ? "Muted" : (inner ? "Long" : "Short")+(low ? "Low" : ""));
+                 Ink=Visuals.Brush(low ? (inner ? "WeeklyDanger" : "Danger") : "Text");
+                 if (month)
+                 {
+                     Detail=window==null ? Ui.T("等待用量数据","Waiting for usage data") : (prefs.MonthlyGoal>0 ? Ui.T("个人设定","Personal budget") : Ui.T("按近期用量估算","Based on recent usage"))+Ui.T(" · 非官方额度"," · unofficial");
+                     return;
+                 }
++                if(window==null) { Label=service; return; }
+                 reset=window.ResetUtc;
+                 showTime=prefs.Shows("Time");
+                 showCountdown=prefs.Shows("Countdown");
+@@ -50,6 +52,15 @@
+                 Tick();
+             }
+ 
++            internal Period(string name,string status,Brush tint)
++            {
++                Label=name;
++                Value="—";
++                Warning="";
++                Detail=status;
++                Ink=Visuals.Brush("Muted");
++                Color=tint;
++            }
+             internal void Tick()
+             {
+                 if (!showCountdown || !reset.HasValue) return;
+@@ -95,7 +106,7 @@
+         }
+ 
+         internal void Update(Preferences prefs,string plan,string summary,string note,
+-            QuotaWindow first,QuotaWindow second,bool monthly,QuotaWindow estimate)
++            QuotaWindow first,QuotaWindow second,bool monthly,QuotaWindow estimate,ServiceReading google=null,ServiceReading claude=null)
+         {
+             Popup.DataContext=null;
+             Rows=new List<Period>(2);
+@@ -103,6 +114,18 @@
+             if (first!=null) Rows.Add(new Period(first,1,prefs,QuotaRow.UsesInner(first,1,pair,monthly)));
+             if (second!=null) Rows.Add(new Period(second,2,prefs,QuotaRow.UsesInner(second,2,pair,monthly)));
+             if (monthly) Rows.Add(new Period(estimate,2,prefs,true,true));
++            void Append(ServiceReading reading,string name,Brush tint,bool desktop)
++            {
++                if(reading==null) return;
++                if(reading.Current==null) Rows.Add(new Period(name,reading.Status(desktop),tint));
++                else
++                {
++                    if(reading.Five!=null) Rows.Add(new Period(reading.Five,1,prefs,false,false,name,tint));
++                    if(reading.Week!=null) Rows.Add(new Period(reading.Week,2,prefs,false,false,name,tint));
++                }
++            }
++            Append(google,"Antigravity · Gemini",Meter.GoogleColors[0],false);
++            Append(claude,"Claude",new SolidColorBrush(Color.FromRgb(244,128,76)),true);
+             Plan=prefs.Shows("Plan") ? plan : "";
+             Note=note.Trim();
+             Popup.Content=summary;
+--- a/src/Ui.cs
++++ b/src/Ui.cs
+@@ -40,7 +40,7 @@
+             res["Lang.DetailBodySize"]=En ? 13d : 14d;
+             res["Lang.DetailLineHeight"]=En ? 18d : 20d;
+             res["Lang.DetailActionHeight"]=En ? 38d : 40d;
+-            res["Lang.TipWidth"]=En ? 326d : 286d;
++            res["Lang.TipWidth"]=En ? 372d : 336d;
+             res["Lang.StyleLabelWidth"]=new GridLength(En ? 113 : 78);
+             Set("Lang.Language","语言 / Language","Language");
+             Set("Lang.TOKENERDetails","TOKENER 详情","TOKENER details");
+@@ -69,10 +69,10 @@
+             Set("Lang.SignInWithChatGPT","使用 ChatGPT 登录","Sign in with ChatGPT");
+             Set("Lang.FinishSigningInInYourBrowser","在浏览器中登录，凭证由本机 Codex 管理。","Sign in through your browser. Codex stores credentials locally.");
+             Set("Lang.ReadingTheTaskbar","看懂任务栏读数","Reading the taskbar");
+-            Set("Lang.OuterRing5HourQuotaLeft","外环显示 5 小时剩余额度","Outer ring · 5-hour quota left");
+-            Set("Lang.InnerRingWeeklyQuotaLeft","内环显示每周剩余额度","Inner ring · weekly quota left");
+-            Set("Lang.Est","月估","Est.");
+-            Set("Lang.OneLimitAddAMonthlyEstimate","单周期时可显示本月预算估算","One limit? Add a monthly estimate.");
++            Set("Lang.OuterRing5HourQuotaLeft","外环显示 Codex 剩余额度","Outer · Codex");
++            Set("Lang.InnerRingWeeklyQuotaLeft","中环显示 Antigravity 的 Gemini 额度","Middle · Antigravity Gemini");
++            Set("Lang.Est","CL","CL");
++            Set("Lang.OneLimitAddAMonthlyEstimate","内环显示独立 Claude 剩余额度","Inner · Claude Desktop");
+             Set("Lang.YourPlanDeterminesTheLimitsClick","周期以账户为准。单击看详情，右键打开设置。","Your plan determines the limits. Click for details or right-click for settings.");
+             Set("Lang.GeneralSettingsAndPrivacy","通用设置与隐私","General settings and privacy");
+             Set("Lang.CreditsLeft","剩余点数","Credits left");
+@@ -224,7 +224,7 @@
+             Set("Lang.All","全部","All");
+             Set("Lang.FiveHours","5 小时","5 hours");
+             Set("Lang.Weekly","每周","Weekly");
+-            Set("Lang.PeriodLabels5h7d","周期标签（5h / 7d）","Period labels (5h / 7d)");
++            Set("Lang.PeriodLabels5h7d","服务名称","Service names");
+             Set("Lang.ShowTaskbarReadings","显示任务栏读数","Show taskbar readings");
+             Set("Lang.YouCanStillOpenTOKENERFrom","关闭后仍可通过系统托盘打开 TOKENER","You can still open TOKENER from the system tray");
+             Set("Lang.HoverDetails","鼠标悬停提示","Hover details");
+@@ -235,7 +235,7 @@
+             Set("Lang.NextReset","下次恢复时间","Next reset");
+             Set("Lang.ResetCountdown","恢复倒计时","Reset countdown");
+             Set("Lang.HidesTheShortcutAndTaskbarTimer","隐藏入口和任务栏计时进度。已开始的计时和提醒仍会继续。","Hides the shortcut and taskbar timer. Active sessions and alerts continue.");
+-            Set("Lang.MonthlyRingForSingleLimits","单周期时显示月估内环","Monthly ring for single limits");
++            Set("Lang.MonthlyRingForSingleLimits","详情显示本月估算","Monthly estimate in details");
+             Set("Lang.RequiresTokenUsageAndAnalytics","需要开启 Token 曲线与数据分析","Requires token usage and analytics");
+             Set("Lang.TokenUsageAndAnalytics","Token 曲线与数据分析","Token usage and analytics");
+             Set("Lang.BudgetProgress","个人预算进度","Budget progress");
+@@ -265,7 +265,7 @@
+             Set("Lang.EndTime","结束时间","End time");
+             Set("Lang.PreviewAlert","预览提醒","Preview alert");
+             Set("Lang.LiveTaskbarPreview","任务栏实时预览","Live taskbar preview");
+-            Set("Lang.MonthlyEstimateOnInnerRing","内环显示本月估算","Monthly estimate on inner ring");
++            Set("Lang.MonthlyEstimateOnInnerRing","详情显示本月估算","Monthly estimate in details");
+             Set("Lang.CreditBalanceOnTaskbar","任务栏显示具体余额","Credit balance on taskbar");
+             Set("Lang.PlanOnDetailsPage","详情页显示会员档位","Plan on details page");
+             Set("Lang.Theme","界面主题","Theme");
+@@ -297,8 +297,8 @@
+             Set("Lang.PetSize","角色大小","Pet size");
+             Set("Lang.Small","小巧","Small");
+             Set("Lang.AlertMeWhenQuotaDrops","额度下降时提醒我","Alert me when quota drops");
+-            Set("Lang.OuterRing","外环","Outer ring");
+-            Set("Lang.InnerRing","内环","Inner ring");
++            Set("Lang.OuterRing","Codex 短周期","Codex short limit");
++            Set("Lang.InnerRing","Codex 长周期或月估","Codex long limit or estimate");
+             Set("Lang.SilentBubblesRespectMuteAndQuiet","只用聊天泡，遵守暂停提醒和免打扰时段。","Silent bubbles respect mute and quiet hours.");
+             Set("Lang.BackgroundRefresh","后台刷新间隔","Refresh every");
+             Set("Lang.Refresh15","15 秒","15 sec");

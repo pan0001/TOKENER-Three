@@ -1,0 +1,216 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Shapes;
+
+namespace TOKENER
+{
+    internal sealed partial class Meter
+    {
+        ServiceReading google=new ServiceReading(), claude=new ServiceReading();
+        bool readingGoogle,readingClaude;
+        DateTime nextGoogle,nextClaude,lastGoogle;
+        static readonly Brush Orange=Ink("#F4804C");
+        internal static readonly Brush[] GoogleColors={Ink("#4285F4"),Ink("#EA4335"),Ink("#FBBC05"),Ink("#34A853")};
+        static Brush Ink(string hex)
+        {
+            var ink=new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+            ink.Freeze();
+            return ink;
+        }
+
+        // Explicit startup check for this local build. Only states, no account data.
+        internal async void VerifyStartup()
+        {
+            for(int i=0;i<18;i++)
+            {
+                await Task.Delay(2500);
+                if(badge.Dispatcher.HasShutdownStarted) return;
+                var state=new { Visible=badge.IsVisible, BadgeWidth=badge.ActualWidth, BadgeHeight=badge.ActualHeight,
+                    Codex=data?.HasWindows==true, Google=google.State.ToString(), Claude=claude.State.ToString(),
+                    FromUsagePage=claude.FromPanel, Snapshot=claude.Snapshot, GoogleSegments=B<Canvas>("GoogleRing").Children.Count,
+                    ClaudeKnown=claude.Current!=null, LocalSessions=QuotaReader.AllowSessions };
+                try
+                {
+                    var folder=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TOKENER-Three");
+                    System.IO.Directory.CreateDirectory(folder);
+                    var file=System.IO.Path.Combine(folder,"startup.json");
+                    AtomicFile.Write(file,new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(state),false,true);
+                }
+                catch(Exception) { return; }
+                if(i>=3 && state.Visible && state.Codex && state.Google=="Ok" && state.ClaudeKnown && !state.Snapshot) return;
+            }
+        }
+
+        // Optional, time-limited reading transcribed by the user from a visible
+        // usage page. Never save it to disk or let it replace a newer sample.
+        internal void ImportSnapshot(string[] args)
+        {
+            var entry=args.FirstOrDefault(arg=>arg.StartsWith("/claude-snapshot=",StringComparison.Ordinal));
+            if(entry==null) return;
+            var values=entry.Substring(entry.IndexOf('=')+1).Split(',');
+            if(values.Length!=5 || !long.TryParse(values[0],out long time) || time<=0 || time>253402300799 ||
+                !int.TryParse(values[1],out int five) || !int.TryParse(values[2],out int week) ||
+                five<0 || five>100 || week<0 || week>100 ||
+                !long.TryParse(values[3],out long fiveReset) || !long.TryParse(values[4],out long weekReset) ||
+                fiveReset<=time || fiveReset>time+6*3600 || weekReset<=time || weekReset>time+8*86400 || weekReset>253402300799) return;
+            var stamp=DateTimeOffset.FromUnixTimeSeconds(time).UtcDateTime;
+            if(stamp>DateTime.UtcNow || DateTime.UtcNow-stamp>TimeSpan.FromMinutes(35)) return;
+            claude=new ServiceReading{At=stamp,State=ReadingState.Ok,Snapshot=true,
+                Five=new QuotaWindow{Minutes=300,UsedPercent=five,ResetUtc=DateTimeOffset.FromUnixTimeSeconds(fiveReset).UtcDateTime},
+                Week=new QuotaWindow{Minutes=10080,UsedPercent=week,ResetUtc=DateTimeOffset.FromUnixTimeSeconds(weekReset).UtcDateTime}};
+        }
+
+        void RefreshAll()
+        {
+            var now=DateTime.UtcNow;
+            if((now-lastGoogle).TotalSeconds>=10) nextGoogle=now;
+            nextClaude=now;
+            PollOthers(now);
+            Refresh();
+        }
+        void PollOthers(DateTime now)
+        {
+            if(now>=nextGoogle && !readingGoogle) FetchOther(true,now);
+            if(now>=nextClaude && !readingClaude) FetchOther(false,now);
+        }
+        async void FetchOther(bool ag,DateTime now)
+        {
+            if(ag) { readingGoogle=true; lastGoogle=now; }
+            else readingClaude=true;
+            var reading=await Task.Run(()=>ag ? OtherQuotas.ReadGoogle() : OtherQuotas.ReadClaude());
+            if(badge.Dispatcher.HasShutdownStarted || badge.Dispatcher.HasShutdownFinished) return;
+            if(ag)
+            {
+                readingGoogle=false;
+                google=reading;
+                nextGoogle=DateTime.UtcNow.AddMinutes(reading.State==ReadingState.Ok ? 3 : 5);
+                foreach(var value in new[]{google.Five,google.Week})
+                    if(value?.ResetUtc!=null && value.ResetUtc.Value.AddSeconds(2)<nextGoogle)
+                        nextGoogle=value.ResetUtc.Value.AddSeconds(2);
+            }
+            else
+            {
+                readingClaude=false;
+                nextClaude=DateTime.UtcNow.AddSeconds(30);
+                if((claude.FromPanel || claude.Snapshot) && !reading.FromPanel && reading.At<=claude.At &&
+                    DateTime.UtcNow-claude.At<TimeSpan.FromMinutes(35) && claude.Current!=null)
+                    return;
+                if(claude.At==reading.At && claude.State==reading.State) return;
+                claude=reading;
+            }
+            Render();
+            placement.Update();
+        }
+
+        static string Compact(QuotaWindow window) => QuotaRow.Percent(window,true);
+        string ServiceSummary(QuotaWindow codex) =>
+            "Codex "+Compact(codex)+" · Gemini "+Compact(google.Current)+" · Claude "+Compact(claude.Current);
+
+        void RenderServices(QuotaWindow codex,bool local,bool show)
+        {
+            var values=new[]{codex,google.Current,claude.Current};
+            DrawSolid("Outer",codex,14.2,Visuals.Brush("Outer"));
+            DrawGoogle(values[1]);
+            DrawSolid("Inner",values[2],5.6,Orange);
+            B<Path>("Outer").Opacity=local ? .65 : 1;
+            var box=B<Viewbox>("RingBox");
+            bool rings=prefs.Format!=2, numbers=prefs.Format!=1, labels=prefs.Shows("Labels");
+            box.ShowPart(rings);
+            box.Margin=new Thickness(0,0,numbers?6:0,0);
+            B<StackPanel>("Percentages").ShowPart(numbers);
+            P<CheckBox>("OptLabels").IsEnabled=numbers;
+            for(int i=0;i<3;i++)
+            {
+                var number=B<TextBlock>("Value"+(i+1));
+                var w=values[i];
+                B<TextBlock>("Tag"+(i+1)).ShowPart(labels);
+                number.Text=Compact(w);
+                if(i==2 && claude.Snapshot) {number.Text=number.Text+"*";number.FontSize=9.5;}
+                else number.FontSize=10.5;
+                number.Opacity=w==null ? .65 : i==0 && local ? .7 : 1;
+                number.Foreground=Visuals.Brush(w?.IsLow==true ? "BarAlert" : "BarText");
+            }
+            var zoom=B<ScaleTransform>("BadgeZoom");
+            zoom.ScaleX=zoom.ScaleY=Zoom;
+            badge.Width=Math.Ceiling((12+(rings?35:0)+(rings && numbers?6:0)+(numbers?(labels?72:34):0))*Zoom);
+            UpdateBadgePreviews(!numbers);
+            P<TextBlock>("PaletteName").Text=Visuals.PaletteName(prefs.Palette);
+            P<TextBlock>("BarPreviewHint").Text=show ?
+                Ui.T("从外到内为 Codex、Gemini、Claude。每项取剩余最少的周期。","Outside in: Codex, Gemini, Claude. Lowest remaining limit per service.") :
+                Ui.T("已隐藏，可从系统托盘打开","Hidden · open from tray");
+            P<Rectangle>("BarPreview").Opacity=show ? 1 : .45;
+            P<TextBlock>("GroupCaption").Text=Ui.T("剩余额度","Remaining");
+            void Row(string key,ServiceReading row)
+            {
+                void Cell(string suffix,QuotaWindow window)
+                {
+                    var label=P<TextBlock>(key+suffix);
+                    label.Text=QuotaRow.Percent(window,false);
+                    label.Foreground=Visuals.Brush(window==null ? "Muted" : window.IsLow ? "Danger" : "Text");
+                    label.ToolTip=prefs.Shows("Time") && window?.ResetUtc!=null ? QuotaRow.ResetText(window.ResetUtc.Value,true) : null;
+                }
+                Cell("Five",row.Five);
+                Cell("Week",row.Week);
+            }
+            Row("Ag",google);
+            Row("Cl",claude);
+            string State(ServiceReading row,bool cl) => row.Current==null ? row.Status(cl) : row.At.ToLocalTime().ToString("HH:mm");
+            string note="Gemini · "+State(google,false)+"     Claude · "+State(claude,true);
+            if(claude.Snapshot) note+=Ui.T("（截图，非实时）"," (screenshot, not live)");
+            if(claude.Current==null && claude.State!=ReadingState.Loading)
+                note+=Ui.T("\n打开 Claude 设置中的用量页刷新。虚线表示暂无读数。","\nOpen Claude Settings → Usage to refresh. Dashes mean no percentage.");
+            P<TextBlock>("ProviderNote").Text=note;
+        }
+
+        void DrawSolid(string name,QuotaWindow window,double radius,Brush color)
+        {
+            var path=B<Path>(name);
+            var track=B<Ellipse>(name+"Track");
+            track.StrokeThickness=path.StrokeThickness=RingStroke;
+            track.Width=track.Height=2*radius+RingStroke;
+            Canvas.SetLeft(track,16-track.Width/2);
+            Canvas.SetTop(track,16-track.Height/2);
+            path.Stroke=track.Stroke=color;
+            track.StrokeDashArray=window==null ? PendingDashes : null;
+            track.Opacity=window==null ? .62 : .22;
+            Motion.Ring(path,radius,window==null ? 0 : 1-window.UsedPercent/100,window!=null,prefs.Counterclockwise);
+        }
+
+        Tuple<double,double,bool> googleShape;
+        void DrawGoogle(QuotaWindow window)
+        {
+            double fraction=window==null ? -1 : 1-window.UsedPercent/100;
+            var shape=Tuple.Create(fraction,RingStroke,prefs.Counterclockwise);
+            if(shape.Equals(googleShape)) return;
+            googleShape=shape;
+            var ring=B<Canvas>("GoogleRing");
+            ring.Children.Clear();
+            const double radius=9.9;
+            bool reverse=prefs.Counterclockwise;
+            Point At(double t) => new Point(16+(reverse?-1:1)*radius*Math.Sin(t*2*Math.PI),16-radius*Math.Cos(t*2*Math.PI));
+            void Segment(double from,double to,int index,bool background)
+            {
+                var g=new StreamGeometry();
+                using(var ctx=g.Open())
+                {
+                    ctx.BeginFigure(At(from),false,false);
+                    ctx.ArcTo(At(to),new Size(radius,radius),0,false,
+                        reverse?SweepDirection.Counterclockwise:SweepDirection.Clockwise,true,false);
+                }
+                g.Freeze();
+                ring.Children.Add(new Path{Data=g,StrokeThickness=RingStroke,Stroke=GoogleColors[index],
+                    Opacity=background ? (window==null ? .62 : .24) : 1,
+                    StrokeDashArray=window==null ? PendingDashes : null});
+            }
+            for(int i=0;i<4;i++) Segment(i*.25,(i+1)*.25,i,true);
+            // Divide the actual remaining arc into four equal brand colors.
+            if(fraction>0)
+                for(int i=0;i<4;i++) Segment(i*fraction/4,(i+1)*fraction/4,i,false);
+        }
+    }
+}

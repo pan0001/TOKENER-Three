@@ -1,0 +1,14 @@
+*
+!.gitignore
+!.gitattributes
+!README.md
+!LICENSE
+!build.ps1
+!prepare.ps1
+!upstream.patch
+!src/
+!src/ClaudePanel.cs
+!src/OtherQuotas.cs
+!src/ThreeRings.cs
+!tests/
+!tests/ThreeTests.cs

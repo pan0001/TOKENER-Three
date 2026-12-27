@@ -1,0 +1,161 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using Json=System.Collections.Generic.Dictionary<string,object>;
+
+namespace TOKENER
+{
+    internal enum ReadingState { Loading, Ok, Missing, Empty, Old, Failed }
+    internal sealed class ServiceReading
+    {
+        internal QuotaWindow Five, Week;
+        internal DateTime At;
+        internal bool FromPanel, Snapshot;
+        internal ReadingState State;
+        internal static QuotaWindow Limiting(params QuotaWindow[] windows) =>
+            windows.Where(w=>w!=null && !QuotaRow.Expired(w)).OrderByDescending(w=>w.UsedPercent).FirstOrDefault();
+        internal QuotaWindow Current => State==ReadingState.Ok ? Limiting(Five,Week) : null;
+        internal string Status(bool claude)
+        {
+            switch(State)
+            {
+                case ReadingState.Loading: return Ui.T("同步中","Syncing");
+                case ReadingState.Missing: return claude ? Ui.T("打开 Claude 桌面版","Open Claude Desktop") : Ui.T("缺少 agy 命令","Install agy");
+                case ReadingState.Old: return Ui.T("读数已过期","Reading expired");
+                case ReadingState.Empty: return Ui.T("未提供百分比","No percentage");
+                case ReadingState.Failed: return claude ? Ui.T("暂时无法读取","Read failed") : Ui.T("检查网络或登录","Check connection or sign-in");
+                default: return Ui.T("等待额度刷新","Awaiting refresh");
+            }
+        }
+    }
+
+    internal static class OtherQuotas
+    {
+        const int MaxChars=4*1024*1024;
+        static readonly string Local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        static object Field(Json map,string key) => map!=null && map.TryGetValue(key,out var result) ? result : null;
+        static Json Block(Json map,string key) => Field(map,key) as Json;
+        static IEnumerable<Json> Rows(Json map,string key) => (Field(map,key) as object[] ?? Array.Empty<object>()).OfType<Json>();
+        static Json Parse(string raw) => new JavaScriptSerializer { MaxJsonLength=MaxChars,RecursionLimit=24 }.DeserializeObject(raw) as Json;
+        static ServiceReading Result(ReadingState state) => new ServiceReading {State=state};
+        static bool Number(object raw,double max,out double value)
+        {
+            value=0;
+            if(!(raw is int || raw is long || raw is decimal || raw is double)) return false;
+            value=Convert.ToDouble(raw);
+            return value>=0 && value<=max;
+        }
+        internal static ServiceReading ParseGoogle(string raw,DateTime utc)
+        {
+            var doc=Parse(raw);
+            if(Field(doc,"status") as string!="SUCCESS") return Result(ReadingState.Failed);
+            var groups=Rows(Block(Block(doc,"command"),"data"),"groups");
+            var group=groups.FirstOrDefault(g=>string.Equals(Field(g,"name") as string,"Gemini Models",StringComparison.OrdinalIgnoreCase));
+            var result=Result(ReadingState.Empty);
+            foreach(var b in Rows(group,"buckets"))
+            {
+                string id=Field(b,"id") as string, period=Field(b,"window") as string;
+                bool week=id=="gemini-weekly" && period=="weekly";
+                if(!week && !(id=="gemini-5h" && period=="5h")) continue;
+                if(!Number(Field(b,"remaining_fraction"),1,out var left)) continue;
+                var w=new QuotaWindow {Minutes=week?10080:300,UsedPercent=(1-left)*100};
+                if(Field(b,"reset_time") is string reset && reset.Length>0)
+                {
+                    if(!DateTimeOffset.TryParse(reset,System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.AssumeUniversal,out var dt) || dt.UtcDateTime<=utc) continue;
+                    w.ResetUtc=dt.UtcDateTime;
+                }
+                if(week) result.Week=w; else result.Five=w;
+                result.State=ReadingState.Ok;
+                result.At=utc;
+            }
+            return result;
+        }
+
+        internal static ServiceReading ReadGoogle(string path=null)
+        {
+            // Use the official CLI's quota-only subcommand. Never invoke a prompt.
+            string dir=AppDomain.CurrentDomain.BaseDirectory;
+            path=path ?? Path.Combine(dir,"tools","agy.exe");
+            if(!File.Exists(path)) path=Path.Combine(Local,"agy","bin","agy.exe");
+            if(!File.Exists(path)) return Result(ReadingState.Missing);
+            try
+            {
+                var start=new ProcessStartInfo(path,"usage --json"){
+                    UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=dir,
+                    RedirectStandardOutput=true,RedirectStandardError=true,RedirectStandardInput=true,
+                    StandardOutputEncoding=Encoding.UTF8
+                };
+                using(var proc=Process.Start(start))
+                {
+                    proc.StandardInput.Close();
+                    var output=proc.StandardOutput.ReadToEndAsync();
+                    var drain=proc.StandardError.BaseStream.CopyToAsync(Stream.Null);
+                    if(!proc.WaitForExit(25000))
+                    {
+                        try{proc.Kill();}catch(InvalidOperationException){}
+                        return Result(ReadingState.Failed);
+                    }
+                    if(proc.ExitCode!=0 || !Task.WaitAll(new Task[]{output,drain},2000) || output.Result.Length>MaxChars)
+                        return Result(ReadingState.Failed);
+                    return ParseGoogle(output.Result,DateTime.UtcNow);
+                }
+            }
+            catch(Exception){return Result(ReadingState.Failed);}
+        }
+        internal static ServiceReading ParseClaude(string raw,DateTime utc)
+        {
+            var d=Parse(raw);
+            if(!Equals(Field(d,"version"),2)) return Result(ReadingState.Failed);
+            // Do not walk back to a previous account if the latest sample is empty.
+            var last=Rows(d,"samples").LastOrDefault();
+            if(last==null) return Result(ReadingState.Empty);
+            if(!Number(Field(last,"t"),253402300799999d,out double ms)) return Result(ReadingState.Failed);
+            var at=DateTimeOffset.FromUnixTimeMilliseconds((long)ms).UtcDateTime;
+            if(at>utc.AddMinutes(2)) return Result(ReadingState.Failed);
+            var usage=Block(last,"u");
+            QuotaWindow Window(string key,int minutes) =>
+                Number(Field(usage,key),100,out double used) ? new QuotaWindow {Minutes=minutes,UsedPercent=used} : null;
+            var row=new ServiceReading { At=at,Five=Window("fh",300),Week=Window("sd",10080) };
+            if(row.Five==null && row.Week==null) row.State=ReadingState.Empty;
+            else if(utc-at>TimeSpan.FromMinutes(35))
+            {
+                row.State=ReadingState.Old;
+                row.Five=row.Week=null;
+            }
+            else row.State=ReadingState.Ok;
+            return row;
+        }
+        internal static ServiceReading ReadClaude()
+        {
+            var screen=ClaudePanel.Read();
+            return screen ?? ReadHistory();
+        }
+        internal static ServiceReading ReadHistory()
+        {
+            try
+            {
+                const string name="plan-usage-history.json";
+                var roots=new[]{
+                    Path.Combine(Local,@"Claude-Data\claude_pzs8sxrjxfjjc"),
+                    Path.Combine(Local,@"Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude"),
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"Claude")
+                };
+                var file=roots.Select(s=>new FileInfo(Path.Combine(s,name))).Where(f=>f.Exists)
+                    .OrderByDescending(f=>f.LastWriteTimeUtc).FirstOrDefault();
+                if(file==null) return Result(ReadingState.Missing);
+                if(file.Length>MaxChars || (file.Attributes & FileAttributes.ReparsePoint)!=0) return Result(ReadingState.Failed);
+                using(var stream=new FileStream(file.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+                using(var input=new StreamReader(stream,Encoding.UTF8))
+                    return ParseClaude(input.ReadToEnd(),DateTime.UtcNow);
+            }
+            catch(Exception){return Result(ReadingState.Failed);}
+        }
+    }
+}
