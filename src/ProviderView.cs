@@ -36,9 +36,10 @@ namespace TOKENER
 
         QuotaWindow RingValue(int index,ServiceReading row)
         {
-            if(row.Current==null || row.Five==null || row.Week==null)return row.Current;
             int mode=prefs.For(index).Mode;
-            return mode==0 ? row.Current : ServiceReading.Limiting(mode==1 ? row.Five : row.Week);
+            if(mode==1)return row.ActiveFive;
+            if(mode==2)return row.ActiveWeek;
+            return row.Current;
         }
 
         void DrawProviderName()
@@ -105,6 +106,7 @@ namespace TOKENER
                 Ui.T(seconds+" 秒后","In "+seconds+"s");
             P<TextBlock>("SyncStats").Text=!prefs.Shows("Tokens") ? off : ActiveLoading ? Ui.T("正在读取","Loading…") :
                 cachedDays[tokenSource] ? TokenStamp : ActiveError ? Ui.T("读取失败","Unavailable") : Selected==null ? Ui.T("等待统计","Pending") :
+                Selected.Issues>0 ? Ui.T("部分记录","Partial data") :
                 Selected.Records==0 ? Ui.T("暂无记录","No data") : Stamp(localChecked[tokenSource]);
             P<Grid>("SyncSessionRow").ShowPart(false);
             P<TextBlock>("SyncBadge").Text=!prefs.Shows("Badge") ? off :

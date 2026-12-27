@@ -124,7 +124,7 @@ namespace TOKENER
             if(!ReferenceEquals(value,prior) && (index==2 || index==tokenSource))Render();
         }
 
-        long? ClaudeToday => prefs.Shows("Tokens") && localSeries[2]?.End==DateTime.Today ?
+        long? ClaudeToday => prefs.Shows("Tokens") && localSeries[2]?.End==DateTime.Today && localSeries[2].Issues==0 ?
             localSeries[2].Days.Last() : null;
 
         void DrawWeek()
@@ -200,7 +200,7 @@ namespace TOKENER
             Bar(Ui.T("每周总额","Weekly total"),service.Week);
             if(tokenSource!=2)return;
             var rows=claude.History.Where(t=>t.Time.Date>=ActiveEnd.Date.AddDays(1-length) && t.Time.Date<=ActiveEnd.Date)
-                .GroupBy(t=>t.Time.Date).Select(g=>g.Last()).OrderByDescending(t=>t.Time).ToArray();
+                .ToArray();
             if(rows.Length==0)return;
             var heading=Line(Ui.T("每日最后一次读数","Last reading each day"),Ui.T("会话   /   每周","Session   /   Week"));
             heading.Margin=new Thickness(0,11,0,3);

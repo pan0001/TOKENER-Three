@@ -12,11 +12,16 @@ namespace TOKENER
         internal const int Length=62;
         internal readonly long?[] Days=new long?[Length];
         internal readonly long[] Input=new long[Length], Output=new long[Length], Cache=new long[Length];
-        internal readonly DateTime End;
+        internal readonly DateTime Start,End;
         internal int Files,Issues,Records;
         internal Dictionary<string,ClaudeTokenUsage.LogIndex> ClaudeFiles;
         internal Dictionary<string,GeminiUsage.Database> GoogleFiles;
-        internal TokenSeries(DateTime today) { End=today.Date; }
+        internal TokenSeries(DateTime today)
+        {
+            End=today.Date;
+            Start=End.AddDays(1-Length);
+        }
+        internal bool Includes(DateTime when)=>when>=Start && when.Date<=End;
         internal void Add(DateTime when,long input,long output,long cached)
         {
             int i=Length-1-(End-when.Date).Days;
@@ -232,8 +237,9 @@ namespace TOKENER
         {
             var result=new TokenSeries(today);
             var index=result.GoogleFiles=new Dictionary<string,Database>(StringComparer.OrdinalIgnoreCase);
-            var old=previous?.GoogleFiles;
-            bool unchanged=old!=null && previous.End==today.Date && previous.Issues==0;
+            // A different local day can bring previously excluded rows into range.
+            var old=previous?.End==result.End ? previous.GoogleFiles : null;
+            bool unchanged=old!=null && previous.Issues==0;
             string root=home ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".gemini");
             foreach(string kind in new[]{"antigravity","antigravity-cli"})
             try
@@ -277,6 +283,7 @@ namespace TOKENER
                             // Output already includes thinking. Fields 9 and 10 split
                             // the total into reasoning and visible output, never add both again.
                             if(input==0 && output==0 && write==0 && cache==0){result.Issues++; continue;}
+                            if(!result.Includes(time))continue;
                             entry.Rows.Add(new Generation{Id=id,Date=time,Input=checked(input+write),Output=output,Cache=cache});
                         }
                         // Closing a read-only WAL connection can remove temporary

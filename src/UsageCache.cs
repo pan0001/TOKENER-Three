@@ -260,7 +260,9 @@ namespace TOKENER
         // Re-evaluate cached periods even when a retry is still waiting or in flight.
         void ExpireSaved(DateTime now)
         {
-            bool changed=false;
+            // Remove expired arcs immediately, even during a slow online poll.
+            bool changed=now>=nextProviderReset;
+            if(changed)nextProviderReset=DateTime.MaxValue;
             for(int i=0;i<3;i++)
             {
                 if(!CachedQuota(i))continue;
@@ -279,9 +281,14 @@ namespace TOKENER
         {
             var previous=localSeries[index];
             bool good=value.Issues==0 && value.Records>0;
-            bool keep=!good && previous?.Records>0 && (previous.Issues==0 || value.Records==0);
-            if(!keep)localSeries[index]=value;
-            cachedDays[index]=keep && dayStamps[index]!=default(DateTime);
+            // A partial scan can contain new usage. Show it with the partial
+            // label, but save only complete totals for subsequent offline use.
+            bool empty=value.Records==0;
+            if(empty && previous?.Issues>0)
+                previous=savedUsage?[index].Tokens?.Restore(index,DateTime.Today) ?? previous;
+            bool keep=empty && previous?.Records>0;
+            localSeries[index]=keep ? previous : value;
+            cachedDays[index]=keep && previous.Issues==0 && dayStamps[index]!=default(DateTime);
             localChecked[index]=DateTime.UtcNow;
             if(!good)return;
             dayStamps[index]=localChecked[index];

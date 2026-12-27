@@ -112,7 +112,7 @@ namespace TOKENER
             return PollActivity.Seconds(0,idle && data?.HasWindows==true && !data.Cached,Interval);
         }
         DateTime checkActivity;
-        static readonly Brush Orange=Ink("#F4804C");
+        internal static readonly Brush Orange=Ink("#F4804C");
         internal static readonly Brush[] GoogleColors={Ink("#4285F4"),Ink("#EA4335"),Ink("#FBBC05"),Ink("#34A853")};
         static Brush Ink(string hex)
         {
@@ -138,6 +138,10 @@ namespace TOKENER
                     CacheWriteFailed=savedUsage.Failed,
                     Codex=data?.HasWindows==true && !data.Cached, Google=google.State.ToString(), Claude=claude.State.ToString(),
                     FromUsagePage=claude.FromPanel, FromDesktopTray=claude.FromTray && claude.Current!=null, AutoTray=prefs.Shows("ClaudeTray"), Snapshot=claude.Snapshot, GoogleSegments=B<Canvas>("GoogleRing").Children.Count,
+                    GeminiInner=B<Canvas>("GoogleFiveRing").IsVisible && google.ActiveFive!=null,
+                    GeminiOuter=google.ActiveWeek!=null && prefs.Antigravity.Mode==0,
+                    ClaudeInner=B<Ellipse>("ClaudeFiveTrack").IsVisible && claude.ActiveFive!=null,
+                    ClaudeOuter=claude.ActiveWeek!=null && prefs.Claude.Mode==0,
                     ClaudeKnown=claude.Current!=null, ClaudeTokensChecked=localSeries[2]!=null, ClaudeTokensKnown=localSeries[2]?.Records>0, LocalSessions=QuotaReader.AllowSessions };
                 try
                 {
@@ -231,7 +235,9 @@ namespace TOKENER
                 claudeNormal=now.AddSeconds(30);
                 nextClaude=manualClaude?now:PollActivity.Due(now,seconds,reading);
                 FetchLocalTokens(request,true);
-                if((claude.FromPanel || claude.Snapshot) && !reading.FromPanel && reading.At<=claude.At &&
+                bool olderPartial=claude.Complete && !reading.Complete && reading.Current!=null &&
+                    claude.Owner!=null && claude.Owner==reading.Owner;
+                if((claude.FromPanel || claude.Snapshot || olderPartial) && !reading.FromPanel && reading.At<=claude.At &&
                     DateTime.UtcNow-claude.At<TimeSpan.FromMinutes(35) && claude.Current!=null)
                 {
                     if(tokenSource==2)Render();
@@ -272,7 +278,9 @@ namespace TOKENER
 
         void LayoutRings()
         {
+            bool compactChanged=compactRings!=NeedCompact;
             compactRings=NeedCompact;
+            if(compactChanged)FocusBadge(DateTime.UtcNow);
             bool rings=prefs.Format!=2, numbers=prefs.Format!=1;
             bool side=numbers && !compactRings;
             bool labels=prefs.Shows("Labels");
@@ -282,7 +290,9 @@ namespace TOKENER
                 B<Grid>("Disk"+i).ShowPart(rings);
                 var box=B<Viewbox>(i==1?"RingBox":"RingBox"+i);
                 box.Width=box.Height=diameter;
-                B<Viewbox>("LabelBox"+i).ShowPart(compactRings);
+                var center=B<Viewbox>("LabelBox"+i);
+                center.Width=i>1 && prefs.For(i-1).Mode==0 ? 16 : 23;
+                center.ShowPart(compactRings);
                 B<StackPanel>("Info"+i).ShowPart(side);
                 B<StackPanel>("Info"+i).Margin=new Thickness(rings ? 4 : 0,0,0,0);
                 B<TextBlock>("Tag"+i).ShowPart(labels);
@@ -294,12 +304,37 @@ namespace TOKENER
             if(!DeferPanel)UpdateBadgePreviews();
         }
 
+        DateTime nextProviderReset=DateTime.MaxValue;
+        void TrackReset(QuotaWindow window)
+        {
+            if(window?.ResetUtc is DateTime reset && reset<nextProviderReset)
+                nextProviderReset=reset;
+        }
+
         void RenderServices(QuotaWindow codex,bool local,bool show)
         {
             var values=new[]{codex,RingValue(1,google),RingValue(2,claude)};
-            DrawSolid("Outer",codex,14.2,Visuals.Brush("Outer"));
-            DrawGoogle(values[1]);
-            DrawSolid("Inner",values[2],14.2,Orange);
+            const double outerRadius=14.2, innerRadius=10.25;
+            double innerStroke=RingStroke*.82;
+            bool geminiDual=prefs.Antigravity.Mode==0;
+            bool claudeDual=prefs.Claude.Mode==0;
+            nextProviderReset=DateTime.MaxValue;
+            TrackReset(google.ActiveFive);
+            TrackReset(google.ActiveWeek);
+            TrackReset(claude.ActiveFive);
+            TrackReset(claude.ActiveWeek);
+
+            DrawSolid("Outer",codex,outerRadius,RingStroke,Visuals.Brush("Outer"));
+            // A missing period keeps its own dashed track, never the other period's value.
+            DrawGoogle("GoogleRing",geminiDual ? google.ActiveWeek : values[1],outerRadius,RingStroke);
+            B<Canvas>("GoogleFiveRing").ShowPart(geminiDual);
+            if(geminiDual)DrawGoogle("GoogleFiveRing",google.ActiveFive,innerRadius,innerStroke);
+
+            Brush claudeInk=SystemParameters.HighContrast ? Visuals.Brush("BarText") : Orange;
+            DrawSolid("Inner",claudeDual ? claude.ActiveWeek : values[2],outerRadius,RingStroke,claudeInk);
+            B<Ellipse>("ClaudeFiveTrack").ShowPart(claudeDual);
+            B<Path>("ClaudeFive").ShowPart(claudeDual);
+            if(claudeDual)DrawSolid("ClaudeFive",claude.ActiveFive,innerRadius,innerStroke,claudeInk);
             B<Path>("Outer").Opacity=local ? .65 : 1;
             P<CheckBox>("OptLabels").IsEnabled=prefs.Format!=1;
             for(int i=0;i<3;i++)
@@ -319,18 +354,20 @@ namespace TOKENER
             LayoutRings();
             if(DeferPanel)return;
             P<TextBlock>("PaletteName").Text=Visuals.PaletteName(prefs.Palette);
-            P<TextBlock>("BarPreviewHint").Text=show ?
-                Ui.T("从左到右为 Codex、Gemini、Claude。双周期显示剩余较少的一项。","Left to right · Codex, Gemini, Claude. Lowest remaining limit per service.") :
-                Ui.T("已隐藏，可从系统托盘打开","Hidden · open from tray");
+            string hint=Ui.T("Gemini 和 Claude 双周期显示时，内环为 5 小时，外环为每周。",
+                "Gemini and Claude show 5h inside and weekly outside when both limits are selected.");
+            string numberHint=Ui.T("数字显示剩余较少的一项。","Numbers show the lower remaining percentage.");
+            P<TextBlock>("BarPreviewHint").Text=!show ? Ui.T("已隐藏，可从系统托盘打开","Hidden · open from tray") :
+                prefs.Format==2 ? numberHint : prefs.Format==1 ? hint : hint+(Ui.En?" ":"")+numberHint;
             P<Rectangle>("BarPreview").Opacity=show ? 1 : .45;
         }
 
-        void DrawSolid(string name,QuotaWindow window,double radius,Brush color)
+        void DrawSolid(string name,QuotaWindow window,double radius,double stroke,Brush color)
         {
             var path=B<Path>(name);
             var track=B<Ellipse>(name+"Track");
-            track.StrokeThickness=path.StrokeThickness=RingStroke;
-            track.Width=track.Height=2*radius+RingStroke;
+            track.StrokeThickness=path.StrokeThickness=stroke;
+            track.Width=track.Height=2*radius+stroke;
             Canvas.SetLeft(track,16-track.Width/2);
             Canvas.SetTop(track,16-track.Height/2);
             path.Stroke=track.Stroke=color;
@@ -339,16 +376,15 @@ namespace TOKENER
             Motion.Ring(path,radius,window==null ? 0 : 1-window.UsedPercent/100,window!=null,prefs.Counterclockwise);
         }
 
-        Tuple<double,double,bool> googleShape;
-        void DrawGoogle(QuotaWindow window)
+        void DrawGoogle(string name,QuotaWindow window,double radius,double stroke)
         {
+            var ring=B<Canvas>(name);
             double fraction=window==null ? -1 : 1-window.UsedPercent/100;
-            var shape=Tuple.Create(fraction,RingStroke,prefs.Counterclockwise);
-            if(shape.Equals(googleShape)) return;
-            googleShape=shape;
-            var ring=B<Canvas>("GoogleRing");
+            Brush contrast=SystemParameters.HighContrast ? Visuals.Brush("BarText") : null;
+            var shape=Tuple.Create(fraction,stroke,prefs.Counterclockwise,contrast);
+            if(shape.Equals(ring.Tag))return;
+            ring.Tag=shape;
             ring.Children.Clear();
-            const double radius=14.2;
             bool reverse=prefs.Counterclockwise;
             Point At(double t) => new Point(16+(reverse?-1:1)*radius*Math.Sin(t*2*Math.PI),16-radius*Math.Cos(t*2*Math.PI));
             void Segment(double from,double to,int index,bool background)
@@ -361,7 +397,7 @@ namespace TOKENER
                         reverse?SweepDirection.Counterclockwise:SweepDirection.Clockwise,true,false);
                 }
                 g.Freeze();
-                ring.Children.Add(new Path{Data=g,StrokeThickness=RingStroke,Stroke=GoogleColors[index],
+                ring.Children.Add(new Path{Data=g,StrokeThickness=stroke,Stroke=contrast??GoogleColors[index],
                     Opacity=background ? (window==null ? .62 : .24) : 1,
                     StrokeDashArray=window==null ? PendingDashes : null});
             }

@@ -26,9 +26,18 @@ namespace TOKENER
         internal string Owner;
         internal ClaudePoint[] History=Array.Empty<ClaudePoint>();
         internal ReadingState State;
-        internal static QuotaWindow Limiting(params QuotaWindow[] windows) =>
-            windows.Where(w=>w!=null && !QuotaRow.Expired(w)).OrderByDescending(w=>w.UsedPercent).FirstOrDefault();
-        internal QuotaWindow Current => State==ReadingState.Ok || State==ReadingState.Cached ? Limiting(Five,Week) : null;
+        internal static QuotaWindow Limiting(QuotaWindow first,QuotaWindow second)
+        {
+            if(QuotaRow.Expired(first))first=null;
+            if(QuotaRow.Expired(second))second=null;
+            if(first==null)return second;
+            return second!=null && second.UsedPercent>first.UsedPercent ? second : first;
+        }
+        bool Readable => State==ReadingState.Ok || State==ReadingState.Cached;
+        internal QuotaWindow ActiveFive => Readable && !QuotaRow.Expired(Five) ? Five : null;
+        internal QuotaWindow ActiveWeek => Readable && !QuotaRow.Expired(Week) ? Week : null;
+        internal bool Complete => ActiveFive!=null && ActiveWeek!=null;
+        internal QuotaWindow Current => Readable ? Limiting(Five,Week) : null;
         internal string Status(bool claude)
         {
             switch(State)
@@ -71,7 +80,7 @@ namespace TOKENER
             stamp=null;
             confirmed=null;
             var live=query();
-            if(live.State==ReadingState.Ok && current!=null && (live.Five!=null || live.Week!=null))
+            if(live.State==ReadingState.Ok && current!=null && live.Complete)
             {
                 stamp=current;
                 confirmed=live;
@@ -183,7 +192,7 @@ namespace TOKENER
             // Do not mix organizations or impute empty readings as zero.
             var org=Field(last,"org") as string;
             row.Owner=QuotaReader.OwnerTag(org);
-            var points=new List<ClaudePoint>();
+            var points=new Dictionary<DateTime,ClaudePoint>();
             if(!string.IsNullOrEmpty(org))
             foreach(var sample in Rows(d,"samples"))
             {
@@ -193,9 +202,11 @@ namespace TOKENER
                 if(!Number(Field(u,"fh"),100,out double five) || !Number(Field(u,"sd"),100,out double week))continue;
                 var date=DateTimeOffset.FromUnixTimeMilliseconds((long)time).UtcDateTime;
                 if(date<utc.AddDays(-31))continue;
-                points.Add(new ClaudePoint{Time=date.ToLocalTime(),Five=five,Week=week});
+                var local=date.ToLocalTime();
+                if(!points.TryGetValue(local.Date,out var lastPoint) || local>=lastPoint.Time)
+                    points[local.Date]=new ClaudePoint{Time=local,Five=five,Week=week};
             }
-            row.History=points.OrderBy(point=>point.Time).ToArray();
+            row.History=points.Values.OrderByDescending(point=>point.Time).ToArray();
             row.FromTray=true;
             if(row.Five==null && row.Week==null) row.State=ReadingState.Empty;
             else if(utc-at>TimeSpan.FromMinutes(35))
@@ -208,20 +219,23 @@ namespace TOKENER
         }
         internal static ServiceReading ReadClaude(bool automatic=false,bool manual=false)
         {
-            var history=ReadHistory();
+            var history=ReadHistory(out var version);
             try
             {
                 if(automatic && ClaudeTray.NeedsRefresh(history,DateTime.UtcNow,manual))
-                    history=ClaudeTray.Refresh(history,manual);
-                if(history.Current!=null && !manual)return history;
+                    history=ClaudeTray.Refresh(history,manual,version);
+                if(history.Complete && !manual)return history;
                 var screen=ClaudePanel.Read();
                 if(screen!=null){screen.History=history.History;screen.Owner=history.Owner;return screen;}
             }
             catch(Exception){/* A busy tray must not prevent use of the local file. */}
             return history;
         }
-        internal static ServiceReading ReadHistory()
+        // During a tray refresh the file often stays unchanged for several
+        // seconds. Skip intermediate parses only. Always read the final sample.
+        internal static ServiceReading ReadHistory(out string version,string unchanged=null)
         {
+            version=null;
             try
             {
                 const string name="plan-usage-history.json";
@@ -234,6 +248,8 @@ namespace TOKENER
                     .OrderByDescending(f=>f.LastWriteTimeUtc).FirstOrDefault();
                 if(file==null) return Result(ReadingState.Missing);
                 if(file.Length>MaxChars || (file.Attributes & FileAttributes.ReparsePoint)!=0) return Result(ReadingState.Failed);
+                version=file.FullName+"|"+file.CreationTimeUtc.Ticks+"|"+file.LastWriteTimeUtc.Ticks+"|"+file.Length;
+                if(version==unchanged)return null;
                 using(var stream=new FileStream(file.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
                 using(var input=new StreamReader(stream,Encoding.UTF8))
                     return ParseClaude(input.ReadToEnd(),DateTime.UtcNow);
