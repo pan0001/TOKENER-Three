@@ -94,6 +94,7 @@ namespace TOKENER
             {
                 localSeries[1]=GeminiUsage.Read(DateTime.Today);
                 localSeries[2]=ClaudeTokenUsage.Read(DateTime.Today);
+                Render();
                 foreach(int i in new[]{1,2})
                 {
                     var t=localSeries[i];
@@ -137,6 +138,14 @@ internal static class ThreeTests
         try
         {
             var now=DateTime.UtcNow;
+            if(args.Contains("--tray"))
+            {
+                var tray=System.Threading.Tasks.Task.Run(()=>OtherQuotas.ReadClaude(true,true)).Result;
+                Console.WriteLine("Claude Desktop menu: "+ClaudeTray.Status);
+                if(tray.Five!=null && tray.Week!=null)Console.WriteLine("Used: "+tray.Five.UsedPercent+"% / "+tray.Week.UsedPercent+
+                    "%; resets: "+tray.Five.ResetUtc?.ToLocalTime()+" / "+tray.Week.ResetUtc?.ToLocalTime());
+                return tray.Current!=null && !ClaudeTray.Paused ? 0 : 1;
+            }
             const string ag=@"{""status"":""SUCCESS"",""command"":{""data"":{""groups"":[{""name"":""Claude and GPT models"",""buckets"":[{""id"":""3p-5h"",""window"":""5h"",""remaining_fraction"":0}]},{""name"":""Gemini Models"",""buckets"":[{""id"":""gemini-5h"",""window"":""5h"",""remaining_fraction"":0.84},{""id"":""gemini-weekly"",""window"":""weekly"",""remaining_fraction"":0.62}]}]}}}";
             var a=OtherQuotas.ParseGoogle(ag,now);
             Check(a.Current==a.Week && Math.Abs(a.Current.UsedPercent-38)<.001,"Gemini fraction and minimum");
@@ -149,6 +158,17 @@ internal static class ThreeTests
             Check(d.Current.UsedPercent==61,"desktop units");
             Check(OtherQuotas.ParseClaude(cl,now.AddHours(1)).Current==null,"stale");
             Check(OtherQuotas.ParseClaude(cl.Replace("}]}","},{\"t\":"+ts+",\"u\":{}}]}"),now).Current==null,"no stale account fallback");
+            Check(!ClaudeTray.NeedsRefresh(d,d.At.AddMinutes(19),false) && ClaudeTray.NeedsRefresh(d,d.At.AddMinutes(20),false),"wake only when stale");
+            Check(!ClaudeTray.NeedsRefresh(d,d.At.AddMinutes(4),true) && ClaudeTray.NeedsRefresh(d,d.At.AddMinutes(5),true),"manual cooldown");
+            var quotaRows=ClaudeTray.Parse(new[]{"5 小时限额：1%","每周 · 所有模型：0%","每周 · Fable：97%"},now);
+            Check(quotaRows.FromTray && quotaRows.Five.UsedPercent==1 && quotaRows.Week.UsedPercent==0,"tray usage fields");
+            Check(ClaudeTray.Parse(new[]{"5-hour limit: 10%","Weekly · Fable: 77%"},now)==null,"tray model is not weekly");
+            var localDate=new DateTime(2026,12,31,22,30,0,DateTimeKind.Local);
+            var trayReset=ClaudeTray.Parse(new[]{"5-hour limit: 19% · resets Jan 1, 1:30 AM","Weekly · all models: 22% · resets Jan 3, 2:30 AM"},localDate.ToUniversalTime());
+            Check(trayReset.Five.ResetUtc?.ToLocalTime().Year==2027 && trayReset.Week.UsedPercent==22,"English tray year boundary");
+            string history="{\"version\":2,\"samples\":[{\"t\":"+ts+",\"org\":\"first\",\"u\":{\"fh\":99,\"sd\":81}},{\"t\":"+ts+",\"org\":\"second\",\"u\":{}},{\"t\":"+ts+",\"org\":\"second\",\"u\":{\"fh\":1,\"sd\":0}}]}";
+            var desk=OtherQuotas.ParseClaude(history,now);
+            Check(desk.History.Length==1 && desk.History[0].Week==0 && desk.Current.UsedPercent==1,"user scope, absent fields, reported zero");
             var screen=new[]{"套餐使用限额","Ultra","当前会话","2 倍","22:30 重置","已使用 0%","每周限额","所有模型","2 倍","周四06:00 重置","已使用 0%","Fable","已使用 97%"};
             var empty=ClaudePanel.Parse(screen,now);
             Check(empty.Current.UsedPercent==0 && empty.Week.ResetUtc.HasValue,"0% used is full, Fable excluded");
@@ -167,6 +187,11 @@ internal static class ThreeTests
             File.WriteAllLines(file.FullName,new[]{result,result});
             token=ClaudeTokenUsage.ReadFiles(today,new[]{file});
             Check(token.Records==1 && token.Days.Last()==121,"audit result fallback");
+            string desktopLine=sample.Replace("\"type\":\"assistant\"","\"entrypoint\":\"claude-desktop\",\"type\":\"assistant\"");
+            File.WriteAllLines(file.FullName,new[]{desktopLine,desktopLine.Replace("claude-desktop","cli").Replace("sample","other"),sample.Replace("sample","unmarked")});
+            var sourceSet=new System.Collections.Generic.HashSet<string>{file.FullName};
+            token=ClaudeTokenUsage.ReadFiles(today,new[]{file},sourceSet);
+            Check(token.Records==1 && token.Days.Last()==121,"shared projects folder only includes Claude Desktop");
             File.Delete(file.FullName);
             var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
             Visuals.Initialize();

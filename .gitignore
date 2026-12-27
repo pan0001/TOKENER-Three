@@ -8,6 +8,7 @@
 !upstream.patch
 !src/
 !src/ClaudePanel.cs
+!src/ClaudeTray.cs
 !src/OtherQuotas.cs
 !src/ThreeRings.cs
 !src/TokenViews.cs

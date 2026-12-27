@@ -12,7 +12,7 @@ namespace TOKENER
     internal sealed partial class Meter
     {
         ServiceReading google=new ServiceReading(), claude=new ServiceReading();
-        bool readingGoogle,readingClaude;
+        bool readingGoogle,readingClaude,manualClaude;
         DateTime nextGoogle,nextClaude,lastGoogle;
         static readonly Brush Orange=Ink("#F4804C");
         internal static readonly Brush[] GoogleColors={Ink("#4285F4"),Ink("#EA4335"),Ink("#FBBC05"),Ink("#34A853")};
@@ -32,8 +32,8 @@ namespace TOKENER
                 if(badge.Dispatcher.HasShutdownStarted) return;
                 var state=new { Visible=badge.IsVisible, Compact=compactRings, RingCount=Enumerable.Range(1,3).Count(k=>B<Grid>("Disk"+k).IsVisible), BadgeWidth=badge.ActualWidth, BadgeHeight=badge.ActualHeight,
                     Codex=data?.HasWindows==true, Google=google.State.ToString(), Claude=claude.State.ToString(),
-                    FromUsagePage=claude.FromPanel, Snapshot=claude.Snapshot, GoogleSegments=B<Canvas>("GoogleRing").Children.Count,
-                    ClaudeKnown=claude.Current!=null, LocalSessions=QuotaReader.AllowSessions };
+                    FromUsagePage=claude.FromPanel, FromDesktopTray=claude.FromTray && claude.Current!=null, AutoTray=prefs.Shows("ClaudeTray"), Snapshot=claude.Snapshot, GoogleSegments=B<Canvas>("GoogleRing").Children.Count,
+                    ClaudeKnown=claude.Current!=null, ClaudeTokensChecked=localSeries[2]!=null, ClaudeTokensKnown=localSeries[2]?.Records>0, LocalSessions=QuotaReader.AllowSessions };
                 try
                 {
                     var folder=System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"TOKENER-Three");
@@ -70,6 +70,7 @@ namespace TOKENER
             FetchLocalTokens(true);
             var now=DateTime.UtcNow;
             if((now-lastGoogle).TotalSeconds>=10) nextGoogle=now;
+            manualClaude=true;
             nextClaude=now;
             PollOthers(now);
             Refresh();
@@ -83,7 +84,11 @@ namespace TOKENER
         {
             if(ag) { readingGoogle=true; lastGoogle=now; }
             else readingClaude=true;
-            var reading=await Task.Run(()=>ag ? OtherQuotas.ReadGoogle() : OtherQuotas.ReadClaude());
+            bool request=!ag && manualClaude;
+            if(!ag)manualClaude=false;
+            bool automatic=!ag && prefs.Shows("ClaudeTray") && !prefs.Presenting && !placement.Fullscreen &&
+                !dialogOpen && (request || (!panel.IsVisible && !popup.IsVisible));
+            var reading=await Task.Run(()=>ag ? OtherQuotas.ReadGoogle() : OtherQuotas.ReadClaude(automatic,request));
             if(badge.Dispatcher.HasShutdownStarted || badge.Dispatcher.HasShutdownFinished) return;
             if(ag)
             {
@@ -97,12 +102,14 @@ namespace TOKENER
             else
             {
                 readingClaude=false;
-                nextClaude=DateTime.UtcNow.AddSeconds(30);
+                nextClaude=manualClaude ? DateTime.UtcNow : DateTime.UtcNow.AddSeconds(30);
+                FetchLocalTokens(request,true);
                 if((claude.FromPanel || claude.Snapshot) && !reading.FromPanel && reading.At<=claude.At &&
                     DateTime.UtcNow-claude.At<TimeSpan.FromMinutes(35) && claude.Current!=null)
                     return;
                 if(claude.At==reading.At && claude.State==reading.State) return;
                 claude=reading;
+                if(tokenSource==2) DrawWeek();
             }
             Render();
             placement.Update();
@@ -193,9 +200,12 @@ namespace TOKENER
             Row("Cl",claude);
             string State(ServiceReading row,bool cl) => row.Current==null ? row.Status(cl) : row.At.ToLocalTime().ToString("HH:mm");
             string note="Gemini · "+State(google,false)+"     Claude · "+State(claude,true);
+            if(claude.FromTray && claude.Current!=null)note+=Ui.T("（桌面版）"," (Desktop)");
             if(claude.Snapshot) note+=Ui.T("（截图，非实时）"," (screenshot, not live)");
             if(claude.Current==null && claude.State!=ReadingState.Loading)
-                note+=Ui.T("\n打开 Claude 设置中的用量页刷新。虚线表示暂无读数。","\nOpen Claude Settings → Usage to refresh. Dashes mean no percentage.");
+                note+=prefs.Shows("ClaudeTray") && !ClaudeTray.Paused ?
+                    Ui.T("\n保持 Claude 运行，空闲时自动同步。也可点顶部刷新。","\nKeep Claude open for idle sync or use Refresh.") :
+                    Ui.T("\n托盘自动刷新已暂停，可从 Claude 用量页更新。","\nTray refresh paused. Open Claude Usage to update.");
             P<TextBlock>("ProviderNote").Text=note;
         }
 

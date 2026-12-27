@@ -81,18 +81,23 @@ namespace TOKENER
             }
         }
 
-        async void FetchLocalTokens(bool force=false)
+        async void FetchLocalTokens(bool force=false,bool desktopBackground=false)
         {
-            int index=tokenSource;
-            if(index==0 || localBusy[index] || !panel.IsVisible || (page!=View.Details && !analyzing) ||
-                prefs.Presenting || !prefs.Shows("Tokens"))return;
+            int index=desktopBackground ? 2 : tokenSource;
+            if(index==0 || localBusy[index] || prefs.Presenting || !prefs.Shows("Tokens"))return;
+            if(desktopBackground)
+            {
+                if(!prefs.Shows("ClaudeTray"))return;
+            }
+            else if(!panel.IsVisible || (page!=View.Details && !analyzing))return;
             DateTime day=DateTime.Today;
             if(!force && localSeries[index]?.End==day && (DateTime.UtcNow-localChecked[index]).TotalSeconds<60)return;
             localBusy[index]=true;
             int generation=localGeneration;
-            DrawWeek();
+            var prior=localSeries[index];
+            if(index==tokenSource)DrawWeek();
             TokenSeries value;
-            try { value=await Task.Run(()=>index==1 ? GeminiUsage.Read(day) : ClaudeTokenUsage.Read(day)); }
+            try { value=await Task.Run(()=>index==1 ? GeminiUsage.Read(day) : ClaudeTokenUsage.Read(day,force?null:prior)); }
             catch(Exception){value=new TokenSeries(day){Issues=1};}
             localBusy[index]=false;
             if(panel.Dispatcher.HasShutdownStarted || localGeneration!=generation || day!=DateTime.Today ||
@@ -102,7 +107,11 @@ namespace TOKENER
             else localSeries[index].Issues=value.Issues;
             localChecked[index]=DateTime.UtcNow;
             if(index==tokenSource)DrawWeek();
+            if(index==2 && !ReferenceEquals(value,prior))Render();
         }
+
+        long? ClaudeToday => prefs.Shows("Tokens") && localSeries[2]?.End==DateTime.Today ?
+            localSeries[2].Days.Last() : null;
 
         void DrawWeek()
         {
@@ -114,8 +123,84 @@ namespace TOKENER
             P<TextBlock>("UsagePeriod").Text=Ui.T("近 "+length+" 天 Token 用量","Token usage · "+length+" days");
             System.Windows.Automation.AutomationProperties.SetName(P<Canvas>("Plot"),P<TextBlock>("UsagePeriod").Text);
             TokenChart.Draw(panel,days?.Skip(Math.Max(0,days.Length-length)).ToArray(),ActiveEnd,ActiveLoading,ActiveError,false,ActiveInk);
+            DesktopLimits(false,length);
             SourceNote("Usage",length);
+            if(tokenSource==2)
+            {
+                P<TextBlock>("UsagePeriod").Text=Ui.T("Claude 用量 · 近 "+length+" 天","Claude usage · "+length+" days");
+                var hint=P<TextBlock>("WeekHint");
+                if(!ActiveLoading && !ActiveError && !((days?.Skip(days.Length-length).Any(n=>n.HasValue))??false))
+                    hint.Text=Ui.T("Token 用量  ·  暂无记录","Tokens · No data");
+            }
             DrawAnalysis();
+        }
+
+        // Quota percentages are separate from the token series and never
+        // participate in totals, averages, CSV exports or budget alerts.
+        void DesktopLimits(bool analytics,int length)
+        {
+            var box=P<StackPanel>(analytics?"DesktopHistory":"DesktopLimits");
+            box.Children.Clear();
+            box.ShowPart(tokenSource==2);
+            if(tokenSource!=2)return;
+            var muted=Visuals.Brush("Muted");
+            var fg=Visuals.Brush("Text");
+            var ink=SystemParameters.HighContrast ? Visuals.Brush("Short") : Orange;
+            TextBlock Label(string title,bool strong=false) => new TextBlock {
+                Text=title,FontSize=strong?13:12,Foreground=strong?fg:muted,
+                FontWeight=strong?FontWeights.SemiBold:FontWeights.Normal,VerticalAlignment=VerticalAlignment.Center
+            };
+            string Percent(double value)=>value.ToString("0.#",Ui.Numbers)+"%";
+            Grid Line(string left,string right)
+            {
+                var container=new Grid{Height=25};
+                container.Children.Add(Label(left,true));
+                var end=Label(right);
+                end.HorizontalAlignment=HorizontalAlignment.Right;
+                container.Children.Add(end);
+                return container;
+            }
+            var last=claude.Current==null ? Ui.T("等待同步","Pending") :
+                claude.At.ToLocalTime().ToString("HH:mm")+(claude.Snapshot?Ui.T(" · 截图"," · screenshot"):
+                claude.FromPanel?Ui.T(" · 用量页"," · Usage page"):Ui.T(" · 本机同步"," · synced"));
+            box.Children.Add(Line(Ui.T("Claude 桌面版 · 已用额度","Claude Desktop · quota used"),last));
+            void Bar(string label,QuotaWindow value)
+            {
+                bool known=value!=null && !QuotaRow.Expired(value);
+                var line=Line(label,known?Percent(value.UsedPercent):"—");
+                var track=new Grid{Height=5,Margin=new Thickness(Ui.En?116:87,0,48,0)};
+                var color=SystemParameters.HighContrast?fg:ink;
+                track.Children.Add(new Border{CornerRadius=new CornerRadius(3),Background=color,Opacity=.17});
+                if(known)
+                {
+                    double fraction=Math.Max(0,Math.Min(1,value.UsedPercent/100d));
+                    var fill=new Border{CornerRadius=new CornerRadius(3),Background=color,HorizontalAlignment=HorizontalAlignment.Left};
+                    track.SizeChanged+=(sender,e)=>fill.Width=fraction*e.NewSize.Width;
+                    track.Children.Add(fill);
+                    if(value.ResetUtc.HasValue && prefs.Shows("Time"))line.ToolTip=QuotaRow.ResetText(value.ResetUtc.Value,true);
+                }
+                line.Children.Add(track);
+                box.Children.Add(line);
+            }
+            Bar(Ui.T("当前会话","5-hour limit"),claude.Five);
+            Bar(Ui.T("每周总额","All models · 7d"),claude.Week);
+            if(!analytics)return;
+            var rows=claude.History.Where(t=>t.Time.Date>=ActiveEnd.Date.AddDays(1-length) && t.Time.Date<=ActiveEnd.Date)
+                .GroupBy(t=>t.Time.Date).Select(g=>g.Last()).OrderByDescending(t=>t.Time).ToArray();
+            if(rows.Length==0)return;
+            var heading=Line(Ui.T("每日最后一次读数","Last reading each day"),Ui.T("会话   /   每周","Session   /   Week"));
+            heading.Margin=new Thickness(0,11,0,3);
+            box.Children.Add(heading);
+            var viewer=new ScrollViewer{MaxHeight=131,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Padding=new Thickness(0,0,4,0)};
+            var list=new StackPanel();
+            foreach(var item in rows)
+            {
+                var row=Line(item.Time.ToString("MM/dd  HH:mm"),Percent(item.Five)+"    /    "+Percent(item.Week));
+                list.Children.Add(row);
+            }
+            viewer.Content=list;
+            box.Children.Add(viewer);
         }
 
         void SourceNote(string pageName,int days)
@@ -127,13 +212,13 @@ namespace TOKENER
             var dataSet=Selected;
             if(dataSet==null){note.Text=Ui.T("正在读取本机统计…","Loading local usage…");return;}
             string scope=tokenSource==1 ? Ui.T("本机 Gemini","Local Gemini") :
-                Ui.T("本机 Claude Code 与 Cowork","Local Claude Code and Cowork");
+                Ui.T("Claude 桌面版记录","Claude Desktop records");
             int first=TokenSeries.Length-days;
             if(!dataSet.Days.Skip(first).Any(n=>n.HasValue))
             {
                 note.Text=ActiveError ? Ui.T("本地记录读取失败，请稍后刷新。","Couldn't read local records. Refresh to retry.") :
-                    tokenSource==2 ? Ui.T("这段时间没有 Claude Code 或 Cowork 用量记录。普通桌面聊天的套餐百分比无法换算成 Token。",
-                        "No Claude Code or Cowork records in this period. Desktop chat quota percentages do not give token counts.") :
+                    tokenSource==2 ? Ui.T("本机未找到这段时间的 Claude 桌面版 Token 记录。仅统计带实际计数的会话。",
+                        "No Claude Desktop token records in this period. Only sessions reporting actual token counts are included.") :
                     Ui.T("这段时间没有本机 Gemini 记录。仅统计 Antigravity 中的 Gemini。","No local Gemini records in this period. Only Antigravity Gemini is counted.");
                 return;
             }
@@ -144,6 +229,8 @@ namespace TOKENER
                 "  ·  "+Ui.T("缓存读取 ","Cache reads ")+format(cache);
             note.Text=scope+Ui.T(" · 合计含缓存读取"," · Total includes cache reads")+"\n"+Parts(TokenChart.Short);
             note.ToolTip=Parts(TokenChart.Exact);
+            if(tokenSource==2)
+                note.Text+=Ui.T("\n仅统计本机有 Token 记录的桌面会话。","\nOnly local Desktop sessions that report token counts are included.");
             if(dataSet.Issues>0)note.Text+=Ui.T("\n部分记录无法读取，统计可能不完整。","\nSome records were unavailable. Totals may be incomplete.");
         }
     }

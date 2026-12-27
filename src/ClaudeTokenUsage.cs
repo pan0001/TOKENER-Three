@@ -28,6 +28,7 @@ namespace TOKENER
         }
         [DataContract] sealed class Entry
         {
+            [DataMember(Name="entrypoint")] public string EntryPoint { get; set; }
             [DataMember(Name="type")] public string Type { get; set; }
             [DataMember(Name="timestamp")] public string Timestamp { get; set; }
             [DataMember(Name="uuid")] public string Id { get; set; }
@@ -65,7 +66,7 @@ namespace TOKENER
             }
         }
 
-        static Sample Project(string line,DataContractJsonSerializer json,bool audit,out bool summary)
+        static Sample Project(string line,DataContractJsonSerializer json,bool audit,bool requireDesktop,out bool summary)
         {
             summary=false;
             if(!line.Contains("\"usage\"") || (!line.Contains("\"assistant\"") && !(audit && line.Contains("\"result\""))))return null;
@@ -73,6 +74,9 @@ namespace TOKENER
             using(var bytes=new MemoryStream(Encoding.UTF8.GetBytes(line)))
                 item=json.ReadObject(bytes) as Entry;
             if(item==null || (item.Type!="assistant" && (!audit || item.Type!="result")))return null;
+            // Desktop and the independently launched CLI share the projects
+            // directory. An unmarked or CLI message does not prove Desktop usage.
+            if(requireDesktop && item.EntryPoint!="claude-desktop")return null;
             summary=item.Type=="result";
             if(!summary && item.Message?.Model=="<synthetic>")return null;
             var u=summary?item.Usage:item.Message?.Usage;
@@ -84,7 +88,7 @@ namespace TOKENER
                 Input=checked((u.Input??0)+(u.Write??0)),Output=u.Output??0,Cache=u.Read??0 };
         }
 
-        internal static TokenSeries ReadFiles(DateTime today,IEnumerable<FileInfo> files)
+        internal static TokenSeries ReadFiles(DateTime today,IEnumerable<FileInfo> files,ISet<string> projects=null)
         {
             var data=new TokenSeries(today);
             var seen=new Dictionary<string,Sample>(StringComparer.Ordinal);
@@ -95,6 +99,7 @@ namespace TOKENER
                 try
                 {
                     bool audit=file.Name=="audit.jsonl",hasRows=false;
+                    bool requireDesktop=projects?.Contains(file.FullName)==true;
                     var summaries=new List<Sample>();
                     data.Files++;
                     using(var stream=new FileStream(file.FullName,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete,
@@ -107,7 +112,7 @@ namespace TOKENER
                             if(line.Length>8*1024*1024){data.Issues++;continue;}
                             try
                             {
-                                var row=Project(line,json,audit,out bool summary);
+                                var row=Project(line,json,audit,requireDesktop,out bool summary);
                                 if(row==null)continue;
                                 if(summary){summaries.Add(row);continue;}
                                 hasRows=true;
@@ -127,7 +132,7 @@ namespace TOKENER
             return data;
         }
 
-        internal static TokenSeries Read(DateTime today)
+        internal static TokenSeries Read(DateTime today,TokenSeries previous=null)
         {
             string local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             string config=Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
@@ -141,13 +146,22 @@ namespace TOKENER
                 catch(Exception){errors++;}
             }
             Append(Path.Combine(config,"projects"),3,false);
+            var projects=new HashSet<string>(files.Select(f=>f.FullName),StringComparer.OrdinalIgnoreCase);
             foreach(var root in new[]{
                 Path.Combine(local,@"Claude-Data\claude_pzs8sxrjxfjjc"),
                 Path.Combine(local,@"Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"Claude")})
             foreach(var source in new[]{"claude-code-sessions","local-agent-mode-sessions"})
                 Append(Path.Combine(root,source),4,true);
-            var data=ReadFiles(today,files);
+            // Reuse unchanged aggregates without repeatedly decoding all log lines.
+            // Keep the signature in memory only. No paths or transcript content.
+            files=files.Where(f=>f.LastWriteTime.Date>=today.Date.AddDays(1-TokenSeries.Length))
+                .OrderBy(f=>f.FullName,StringComparer.OrdinalIgnoreCase).ToList();
+            string stamp=string.Join("|",files.Select(f=>f.FullName.GetHashCode()+":"+f.Length+":"+f.LastWriteTimeUtc.Ticks));
+            if(errors==0 && previous?.End==today.Date && previous.Issues==0 && previous.FileStamp==stamp)
+                return previous;
+            var data=ReadFiles(today,files,projects);
+            data.FileStamp=stamp;
             data.Issues+=errors;
             return data;
         }

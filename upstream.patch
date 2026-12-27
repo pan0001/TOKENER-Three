@@ -16,7 +16,7 @@
              foreach (int days in new[]{7,14,30})
                  P<RadioButton>("Range"+days).Checked += (s,e) => {
                      monthlyReport=false;
-@@ -126,9 +130,11 @@
+@@ -126,9 +130,13 @@
          {
              if (!analyzing) return;
              Feedback("");
@@ -26,11 +26,13 @@
              if (monthlyReport) span=end.Day;
 -            var r = report = new UsageReport(week,end,span);
 +            var r = report = new UsageReport(ActiveDays,end,span);
++            DesktopLimits(true,span);
 +            SourceNote("Report",span);
++            P<StackPanel>("TokenBreakdown").ShowPart(tokenSource!=2 || r.Known>0);
              P<StackPanel>("CalendarBox").ShowPart(monthlyReport);
              if (monthlyReport)
              {
-@@ -138,7 +144,7 @@
+@@ -138,7 +146,7 @@
                  total.ToolTip=r.Known>0 ? TokenChart.Exact(r.Total) : null;
                  DrawCalendar(r);
              }
@@ -39,7 +41,7 @@
              string Date(int i) => r.Date(i).ToString(Ui.T("M'/'d","MMM d"),Ui.Culture);
              string Amount(decimal n) => r.Known==0 ? "—" : TokenChart.Short(n);
              P<TextBlock>("Coverage").Text = Date(0)+" – "+Date(span-1)+
-@@ -152,7 +158,7 @@
+@@ -152,7 +160,7 @@
              long peak = r.Days[r.PeakIndex].GetValueOrDefault();
              P<TextBlock>("Peak").Text=Amount(peak);
              P<TextBlock>("Active").Text = r.Known>0 ? r.Active+Ui.T(" 天",r.Active==1 ? " day" : " days") : "—";
@@ -48,7 +50,7 @@
                  monthlyReport ? Ui.T("颜色越深或越亮代表用量越高。无记录的日期不计入日均与合计。","Stronger colors mean higher usage. Totals and averages exclude missing days.") :
                  r.Known<span ? Ui.T("缺失日期不计入日均与合计，用量大于零算活跃。","Missing days are excluded. Days with any usage count as active.") :
                  r.Change.HasValue ? Ui.T("本期含今天，今日用量仍在累计。","Includes today's usage so far.") :
-@@ -172,7 +178,7 @@
+@@ -172,7 +180,7 @@
                  if (value.HasValue)
                  {
                      var bar=new Border { Height=6,Width=peak==0?0:(ContentWidth-labelWidth-139)*value.Value/peak,
@@ -64,7 +66,7 @@
  [assembly: AssemblyDescription("TOKENER 任务栏用量工具")]
  [assembly: AssemblyVersion("3.5.6.0")]
 -[assembly: AssemblyFileVersion("3.5.6.0")]
-+[assembly: AssemblyFileVersion("3.5.6.1")]
++[assembly: AssemblyFileVersion("3.5.6.2")]
  
  namespace TOKENER
  {
@@ -136,7 +138,15 @@
                      P<Button>("Defaults").Content = look ? Ui.T("恢复默认外观","Reset style") : Ui.T("恢复默认显示","Reset display");
                      P<StackPanel>("GeneralOptions").ShowPart(tab.Name == "TabGeneral");
                      int next=tabs.Children.IndexOf(tab);
-@@ -275,7 +272,7 @@
+@@ -201,6 +198,7 @@
+                 toggle.Click += (s,e) => {
+                     if (toggle.IsChecked == true) prefs.Hidden.Remove(key);
+                     else if (prefs.Shows(key)) prefs.Hidden.Add(key);
++                    if(key=="ClaudeTray" && toggle.IsChecked==true){ClaudeTray.Paused=false;nextClaude=DateTime.UtcNow;}
+                     SaveOptions();
+                 };
+             }
+@@ -275,7 +273,7 @@
              // window. Restore the preferred frame on open, independent of the data.
              panel.MaxHeight=workHeight;
              panel.Width=ContentWidth+92;
@@ -145,7 +155,7 @@
              P<Canvas>("Plot").Height=Ui.En ? 107 : workHeight<540 ? 100 : 116;
          }
  
-@@ -287,7 +284,7 @@
+@@ -287,7 +285,7 @@
              panel.Language=badge.Language=popup.Language=readingTip.Popup.Language=language;
              P<TextBlock>("Version").Text=Ui.T("版本 ","v")+Assembly.GetExecutingAssembly().GetName().Version.ToString(3);
              P<Button>("PlannerSecondary").Width=Ui.En ? 136 : 112;
@@ -154,7 +164,7 @@
          }
  
          Action validateAlerts;
-@@ -364,19 +361,12 @@
+@@ -364,19 +362,12 @@
              SetupOptions("Direction",prefs.Counterclockwise ? 1 : 0,i=>prefs.Counterclockwise=i==1);
          }
  
@@ -176,7 +186,7 @@
          }
  
          void RenderMembership(QuotaWindow p,QuotaWindow s,bool credits,bool estimated)
-@@ -411,8 +401,8 @@
+@@ -411,8 +402,8 @@
              month.IsChecked=prefs.Shows("Month") && prefs.Shows("Tokens");
              month.IsEnabled=prefs.Shows("Tokens");
              month.Content=Ui.En ? (prefs.MonthlyGoal>0 ? "Monthly budget" : "Monthly estimate")+
@@ -187,7 +197,7 @@
              P<CheckBox>("QuickCredits").ShowPart(amount);
              P<CheckBox>("QuickCredits").Content=has ? Ui.T("悬停提示显示具体余额","Credit balance on hover") : Ui.T("任务栏显示具体余额","Credit balance on taskbar");
              P<CheckBox>("QuickCredits").IsChecked=!prefs.MaskBalance;
-@@ -427,17 +417,17 @@
+@@ -427,17 +418,17 @@
              P<TextBlock>("PaletteTitle").Text=has ? (prefs.Format==2 ? Ui.T("进度条与图表配色","Bar and chart colors") : Ui.T("圆环与图表配色","Ring and chart colors")) : Ui.T("图表配色","Chart colors");
              for (int i=1;i<=2;i++)
              {
@@ -213,7 +223,7 @@
  
          Alerts alerts = new Alerts();
          readonly Window popup = Visuals.Load<Window>("Alert.xaml");
-@@ -622,7 +612,7 @@
+@@ -622,7 +613,7 @@
          internal Tray CreateTray()
          {
              void Dispatch(Action action) => panel.Dispatcher.BeginInvoke(action);
@@ -222,7 +232,7 @@
                  ()=>Dispatch(()=>Open(true)),()=>Dispatch(()=>{
                      var option=P<CheckBox>("OptBadge");
                      option.IsChecked=!prefs.Shows("Badge");
-@@ -653,6 +643,7 @@
+@@ -653,6 +644,7 @@
              Motion.Enabled=prefs.Animations;
              ConfigureSessions();
              clock.Start();
@@ -230,7 +240,7 @@
              petStarted=true;
              SyncPet();
              Refresh();
-@@ -765,6 +756,7 @@
+@@ -765,6 +757,7 @@
          void Tick()
          {
              var now = DateTime.UtcNow;
@@ -238,7 +248,7 @@
              if (popup.IsVisible && (now >= hideAt || (!preview && Muted(now))))
                  alertMotion.Hide(popup);
              if (QuotaReader.AllowSessions && now>=retryWatcher && (watcher==null || Interlocked.Exchange(ref watcherFailed,0)!=0))
-@@ -773,6 +765,7 @@
+@@ -773,6 +766,7 @@
              {
                  nextInboxTick=new DateTime(now.Ticks-now.Ticks%TimeSpan.TicksPerSecond,DateTimeKind.Utc).AddSeconds(1);
                  readingTip.Tick();
@@ -246,7 +256,7 @@
                  TickPlanner(now);
                  TickReplay(now);
                  if (inbox.ExpireUndo(now)) DrawInbox();
-@@ -782,6 +775,7 @@
+@@ -782,6 +776,7 @@
              if (calendarDay!=DateTime.Today)
              {
                  calendarDay=DateTime.Today;
@@ -254,7 +264,7 @@
                  ResetStats();
                  weekEnd=calendarDay;
                  Render();
-@@ -848,6 +842,7 @@
+@@ -848,6 +843,7 @@
                  if (page==View.Details) Motion.Reveal(P<Canvas>("Plot"));
              }
              if (readingStats && !busy) FetchWeek();
@@ -262,7 +272,7 @@
              panel.UpdateLayout();
              placement.PlacePanel(panel);
              pet?.AvoidWindows(panel,popup);
-@@ -956,12 +951,12 @@
+@@ -956,12 +952,12 @@
              if (day != weekEnd) week = null;
              weekEnd = day;
              loadingWeek = true;
@@ -277,7 +287,7 @@
              if (generation!=weekGeneration || day!=DateTime.Today || scope!=data?.Scope)
              {
                  FetchWeek();
-@@ -978,15 +973,7 @@
+@@ -978,15 +974,7 @@
              }
              if (WantsMonth || AnyGoal || page==View.BudgetPage || page==View.SyncPage) Render();
              DrawWeek();
@@ -294,7 +304,7 @@
          }
  
          void RenderCards()
-@@ -1073,16 +1060,18 @@
+@@ -1073,16 +1061,18 @@
              }
              if (page==View.SyncPage) DrawSync();
              if (viewingCards && data?.NeedsLogin == true) { ChangePage(false); return; }
@@ -317,7 +327,7 @@
  
              QuotaWindow p = data?.Primary, s = data?.Secondary;
              bool windows = p != null || s != null;
-@@ -1108,50 +1097,12 @@
+@@ -1108,50 +1098,12 @@
              var outer=pair ? p : weeklyOnly ? null : only;
              var inner=monthly ? budget : pair ? s : weeklyOnly ? only : null;
              ObservePet(outer,inner,monthly);
@@ -370,13 +380,16 @@
              string WindowLine(QuotaWindow value,int n,bool times)
              {
                  string line="\n"+QuotaRow.Duration(value,n,false)+Ui.T("剩余  ","  ")+QuotaRow.Percent(value,false);
-@@ -1170,12 +1121,14 @@
+@@ -1170,12 +1122,17 @@
                  data.UpdatedUtc.ToLocalTime().Date == DateTime.Today ? "HH:mm:ss" : "M/d HH:mm") : "";
              if (local) notes += Ui.T("\n本地记录  ","\nLocal reading  ") + timestamp;
              if (planner.Active!=null && prefs.Shows("Planner")) notes+=Ui.T("\n专注至 ","\nFocus until ")+ClockTime(planner.Active.Deadline);
 -            string summary=Periods(prefs.Shows("Time"))+monthNote+notes;
 +            if(claude.Snapshot) notes+="\n"+Ui.T("* Claude 为截图读数，非实时 · ","* Claude screenshot · ")+claude.At.ToLocalTime().ToString("HH:mm");
++            else if(claude.FromTray && claude.Current!=null) notes+="\n"+Ui.T("Claude 桌面版同步 · ","Claude Desktop sync · ")+claude.At.ToLocalTime().ToString("HH:mm");
 +            else if(claude.FromPanel) notes+="\n"+Ui.T("Claude 用量页 · ","Claude usage page · ")+claude.At.ToLocalTime().ToString("HH:mm");
++            if(ClaudeToday is long daily)
++                notes+="\n"+Ui.T("Claude 桌面版今日 · ","Claude Desktop today · ")+TokenChart.Exact(daily)+Ui.T("（含缓存）"," (incl. cache)");
 +            string summary=ServiceSummary(limiting)+"\nCodex · "+Periods(prefs.Shows("Time"))+monthNote+notes;
              if (!Equals(AutomationProperties.GetName(surface), summary)) AutomationProperties.SetName(surface,summary);
              bool tips=prefs.Shows("Tooltip");
@@ -389,7 +402,7 @@
                  surface.ToolTip=readingTip.Popup;
              }
              else
-@@ -1184,7 +1137,7 @@
+@@ -1184,7 +1141,7 @@
                  surface.ToolTip=tips ? summary : null;
              }
              // NotifyIcon accepts at most 63 characters. Preserve both readings there.
@@ -398,7 +411,7 @@
              P<Border>("PlanBox").ShowPart(prefs.Shows("Plan") && !String.IsNullOrEmpty(data?.Plan));
              P<TextBlock>("Plan").Text = Ui.Display(data?.Plan) ?? "";
              P<TextBlock>("Plan").MaxWidth=ContentWidth-(prefs.Shows("Inbox") ? 259 : 221);
-@@ -1244,7 +1197,7 @@
+@@ -1244,7 +1201,7 @@
              box.ShowPart(enabled);
              var option=P<CheckBox>("OptMonth");
              option.IsEnabled=prefs.Shows("Tokens");
@@ -407,7 +420,7 @@
              if (!enabled) return;
  
              P<TextBlock>("MonthTitle").Text=custom ? Ui.T("本月个人预算剩余","Monthly budget left") : Ui.T("本月 Token 预算（估算）","Estimated monthly token budget");
-@@ -1279,24 +1232,6 @@
+@@ -1279,24 +1236,6 @@
          }
  
          static readonly DoubleCollection PendingDashes = new DoubleCollection { 1, 1 };
@@ -432,7 +445,7 @@
          internal static void PaintArc(System.Windows.Shapes.Path path,double fraction)
          {
              var shape=(Tuple<double,bool>)path.Tag;
-@@ -1320,21 +1255,5 @@
+@@ -1320,21 +1259,5 @@
              path.Data = arc;
          }
  
@@ -553,7 +566,7 @@
                  if (analyzing) Motion.Reveal(P<Canvas>("AnalysisPlot"));
 --- a/src/Panel.xaml
 +++ b/src/Panel.xaml
-@@ -312,6 +312,68 @@
+@@ -312,6 +312,69 @@
           </Grid>
           <ScrollViewer Name="DetailScroll" Style="{StaticResource PageScroll}">
             <StackPanel Margin="6,0">
@@ -608,6 +621,7 @@
 +                     <RadioButton Name="UsageSource2" Content="Claude" GroupName="UsageSources" FontSize="12"/>
 +                   </UniformGrid>
 +                 </Border>
++                 <StackPanel Name="DesktopLimits" Visibility="Collapsed" Margin="0,5,0,8"/>
 +                 <Grid Margin="0,3,0,0">
 +                   <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
 +                   <TextBlock Name="WeekHint" FontSize="{DynamicResource Lang.DetailMetaSize}" AutomationProperties.LiveSetting="Polite" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
@@ -622,7 +636,7 @@
               <Border Name="MessageBox" Style="{StaticResource Shell}" Margin="0,0,0,5" Padding="0,6,0,9">
                 <StackPanel>
                   <TextBlock Name="WelcomeTitle" FontSize="21" FontWeight="SemiBold" Margin="0,6,0,7" Visibility="Collapsed"/>
-@@ -329,11 +391,11 @@
+@@ -329,11 +392,11 @@
                   <Grid.ColumnDefinitions><ColumnDefinition Width="52"/><ColumnDefinition/></Grid.ColumnDefinitions>
                   <Grid.RowDefinitions><RowDefinition Height="35"/><RowDefinition Height="35"/><RowDefinition Height="35"/></Grid.RowDefinitions>
                   <Border Width="41" Height="26" HorizontalAlignment="Left" CornerRadius="9" Background="{DynamicResource Tint}">
@@ -636,7 +650,7 @@
                   </Border>
                   <TextBlock Text="{DynamicResource Lang.InnerRingWeeklyQuotaLeft}" FontSize="{DynamicResource Lang.DetailBodySize}" Grid.Row="1" Grid.Column="1" VerticalAlignment="Center"/>
                   <Border Width="41" Height="26" Grid.Row="2" HorizontalAlignment="Left" CornerRadius="9" Background="{DynamicResource Tint}">
-@@ -429,27 +491,6 @@
+@@ -429,27 +492,6 @@
                   </Grid>
                 </Button>
               </UniformGrid>
@@ -664,7 +678,7 @@
             </StackPanel>
           </ScrollViewer>
         </DockPanel>
-@@ -698,7 +739,14 @@
+@@ -698,7 +740,14 @@
               <Button Name="AnalysisRefresh" Content="{DynamicResource Lang.Refresh}" Style="{StaticResource RefreshAction}"/>
             </StackPanel>
           </Grid>
@@ -680,7 +694,13 @@
             <UniformGrid Rows="1" Name="Ranges">
               <RadioButton Name="Range7" Content="{DynamicResource Lang.Range7}" GroupName="Ranges" IsChecked="True"/>
               <RadioButton Name="Range14" Content="{DynamicResource Lang.Range14}" GroupName="Ranges"/>
-@@ -713,6 +761,7 @@
+@@ -708,11 +757,13 @@
+          </Border>
+          <ScrollViewer Name="DayScroll" Style="{StaticResource PageScroll}">
+            <StackPanel Margin="6,0">
++             <StackPanel Name="DesktopHistory" Visibility="Collapsed" Margin="0,0,0,12"/>
+              <TextBlock Name="Coverage" FontSize="12" Foreground="{DynamicResource Muted}"/>
+              <Grid Margin="0,2,0,0">
                 <TextBlock Name="AnalysisTotal" FontWeight="SemiBold" FontSize="24"/>
                 <TextBlock Name="Comparison" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{DynamicResource Muted}"/>
               </Grid>
@@ -688,11 +708,28 @@
               <TextBlock Name="AnalysisHint" AutomationProperties.LiveSetting="Polite" TextTrimming="CharacterEllipsis" FontSize="12" Margin="0,4,0,0" Foreground="{DynamicResource Muted}"/>
               <Canvas Name="AnalysisPlot" Height="119" Background="Transparent" Margin="0,8,0,0" UseLayoutRounding="False" FocusVisualStyle="{StaticResource Focus}" AutomationProperties.Name="{DynamicResource Lang.DailyTokenUsage}"/>
               <StackPanel Name="CalendarBox" Visibility="Collapsed" Margin="0,8,0,0">
-@@ -992,7 +1041,7 @@
+@@ -727,6 +778,7 @@
+                  </StackPanel>
+                </Grid>
+              </StackPanel>
++             <StackPanel Name="TokenBreakdown">
+              <Border Background="{DynamicResource Tint}" Padding="12,10" CornerRadius="14" Margin="0,9">
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+@@ -746,6 +798,7 @@
+              <TextBlock Name="ReportFeedback" Visibility="Collapsed" Style="{StaticResource Hint}" AutomationProperties.LiveSetting="Polite" Margin="0,3,0,6"/>
+              <StackPanel Name="Days"/>
+              <TextBlock Name="AnalysisNote" FontSize="11" Margin="0,8,0,0" Foreground="{DynamicResource Muted}" TextWrapping="Wrap"/>
++             </StackPanel>
+            </StackPanel>
+          </ScrollViewer>
+        </DockPanel>
+@@ -992,7 +1045,8 @@
                   <CheckBox Name="OptPlanner" Content="{DynamicResource Lang.Focus}" ToolTip="{DynamicResource Lang.HidesTheShortcutAndTaskbarTimer}"/>
                   <CheckBox Name="OptCards" Content="{DynamicResource Lang.ResetCards}"/>
                   <CheckBox Name="OptMonth" Content="{DynamicResource Lang.MonthlyRingForSingleLimits}" ToolTip="{DynamicResource Lang.RequiresTokenUsageAndAnalytics}"/>
 -                 <CheckBox Name="OptTokens" Content="{DynamicResource Lang.TokenUsageAndAnalytics}"/>
++                 <CheckBox Name="OptClaudeTray" Content="{DynamicResource Lang.ClaudeTray}" ToolTip="{DynamicResource Lang.ClaudeTrayHint}"/>
 +                 <CheckBox Name="OptTokens" Content="{DynamicResource Lang.TokenUsageAndAnalytics}" ToolTip="{DynamicResource Lang.TokenScope}"/>
                   <CheckBox Name="OptGoals" Content="{DynamicResource Lang.BudgetProgress}" ToolTip="{DynamicResource Lang.AppearsWhenYouSetABudget}"/>
                   <CheckBox Name="OptReplay" Content="{DynamicResource Lang.QuotaReplayClearsWhenDisabled}" ToolTip="{DynamicResource Lang.KeepsUpTo24HoursOf}"/>
@@ -1029,18 +1066,20 @@
              Set("Lang.ShowTaskbarReadings","显示任务栏读数","Show taskbar readings");
              Set("Lang.YouCanStillOpenTOKENERFrom","关闭后仍可通过系统托盘打开 TOKENER","You can still open TOKENER from the system tray");
              Set("Lang.HoverDetails","鼠标悬停提示","Hover details");
-@@ -235,8 +235,9 @@
+@@ -235,8 +235,11 @@
              Set("Lang.NextReset","下次恢复时间","Next reset");
              Set("Lang.ResetCountdown","恢复倒计时","Reset countdown");
              Set("Lang.HidesTheShortcutAndTaskbarTimer","隐藏入口和任务栏计时进度。已开始的计时和提醒仍会继续。","Hides the shortcut and taskbar timer. Active sessions and alerts continue.");
 -            Set("Lang.MonthlyRingForSingleLimits","单周期时显示月估内环","Monthly ring for single limits");
 +            Set("Lang.MonthlyRingForSingleLimits","详情显示本月估算","Monthly estimate in details");
              Set("Lang.RequiresTokenUsageAndAnalytics","需要开启 Token 曲线与数据分析","Requires token usage and analytics");
-+            Set("Lang.TokenScope","切换到 Antigravity 或 Claude 时，读取本机 Gemini 元数据或 Claude Code、Cowork 日志的 Token 统计。","Selecting Antigravity or Claude reads local counts from Gemini metadata or Claude Code and Cowork logs.");
++            Set("Lang.ClaudeTray","自动刷新 Claude 托盘额度","Refresh Claude tray limits automatically");
++            Set("Lang.ClaudeTrayHint","桌面版停止更新时，在空闲期间查看托盘菜单并收起。菜单可能短暂显示。","If Desktop stops updating, check and dismiss the tray menu while idle. It may appear briefly.");
++            Set("Lang.TokenScope","选择 Antigravity 时读取 Gemini 元数据。开启托盘同步时自动统计本机有计数的 Claude 桌面会话。","Read local Gemini counts on selection and Claude Desktop counts during tray sync.");
              Set("Lang.TokenUsageAndAnalytics","Token 曲线与数据分析","Token usage and analytics");
              Set("Lang.BudgetProgress","个人预算进度","Budget progress");
              Set("Lang.AppearsWhenYouSetABudget","设置个人预算后显示","Appears when you set a budget");
-@@ -265,7 +266,7 @@
+@@ -265,7 +268,7 @@
              Set("Lang.EndTime","结束时间","End time");
              Set("Lang.PreviewAlert","预览提醒","Preview alert");
              Set("Lang.LiveTaskbarPreview","任务栏实时预览","Live taskbar preview");
@@ -1049,7 +1088,7 @@
              Set("Lang.CreditBalanceOnTaskbar","任务栏显示具体余额","Credit balance on taskbar");
              Set("Lang.PlanOnDetailsPage","详情页显示会员档位","Plan on details page");
              Set("Lang.Theme","界面主题","Theme");
-@@ -297,8 +298,8 @@
+@@ -297,8 +300,8 @@
              Set("Lang.PetSize","角色大小","Pet size");
              Set("Lang.Small","小巧","Small");
              Set("Lang.AlertMeWhenQuotaDrops","额度下降时提醒我","Alert me when quota drops");

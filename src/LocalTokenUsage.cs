@@ -14,6 +14,7 @@ namespace TOKENER
         internal readonly long[] Input=new long[Length], Output=new long[Length], Cache=new long[Length];
         internal readonly DateTime End;
         internal int Files,Issues,Records;
+        internal string FileStamp;
         internal TokenSeries(DateTime today) { End=today.Date; }
         internal void Add(DateTime when,long input,long output,long cached)
         {

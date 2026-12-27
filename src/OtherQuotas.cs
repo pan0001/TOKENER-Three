@@ -12,11 +12,18 @@ using Json=System.Collections.Generic.Dictionary<string,object>;
 namespace TOKENER
 {
     internal enum ReadingState { Loading, Ok, Missing, Empty, Old, Failed }
+    internal struct ClaudePoint
+    {
+        internal DateTime Time;
+        internal double Five,Week;
+    }
+
     internal sealed class ServiceReading
     {
         internal QuotaWindow Five, Week;
         internal DateTime At;
-        internal bool FromPanel, Snapshot;
+        internal bool FromPanel, FromTray, Snapshot;
+        internal ClaudePoint[] History=Array.Empty<ClaudePoint>();
         internal ReadingState State;
         internal static QuotaWindow Limiting(params QuotaWindow[] windows) =>
             windows.Where(w=>w!=null && !QuotaRow.Expired(w)).OrderByDescending(w=>w.UsedPercent).FirstOrDefault();
@@ -123,6 +130,22 @@ namespace TOKENER
             QuotaWindow Window(string key,int minutes) =>
                 Number(Field(usage,key),100,out double used) ? new QuotaWindow {Minutes=minutes,UsedPercent=used} : null;
             var row=new ServiceReading { At=at,Five=Window("fh",300),Week=Window("sd",10080) };
+            // Do not mix organizations or impute empty readings as zero.
+            var org=Field(last,"org") as string;
+            var points=new List<ClaudePoint>();
+            if(!string.IsNullOrEmpty(org))
+            foreach(var sample in Rows(d,"samples"))
+            {
+                if(!string.Equals(Field(sample,"org") as string,org,StringComparison.Ordinal) ||
+                    !Number(Field(sample,"t"),ms,out double time))continue;
+                var u=Block(sample,"u");
+                if(!Number(Field(u,"fh"),100,out double five) || !Number(Field(u,"sd"),100,out double week))continue;
+                var date=DateTimeOffset.FromUnixTimeMilliseconds((long)time).UtcDateTime;
+                if(date<utc.AddDays(-31))continue;
+                points.Add(new ClaudePoint{Time=date.ToLocalTime(),Five=five,Week=week});
+            }
+            row.History=points.OrderBy(point=>point.Time).ToArray();
+            row.FromTray=true;
             if(row.Five==null && row.Week==null) row.State=ReadingState.Empty;
             else if(utc-at>TimeSpan.FromMinutes(35))
             {
@@ -132,10 +155,19 @@ namespace TOKENER
             else row.State=ReadingState.Ok;
             return row;
         }
-        internal static ServiceReading ReadClaude()
+        internal static ServiceReading ReadClaude(bool automatic=false,bool manual=false)
         {
-            var screen=ClaudePanel.Read();
-            return screen ?? ReadHistory();
+            var history=ReadHistory();
+            try
+            {
+                if(automatic && ClaudeTray.NeedsRefresh(history,DateTime.UtcNow,manual))
+                    history=ClaudeTray.Refresh(history,manual);
+                if(history.Current!=null && !manual)return history;
+                var screen=ClaudePanel.Read();
+                if(screen!=null){screen.History=history.History;return screen;}
+            }
+            catch(Exception){/* A busy tray must not prevent use of the local file. */}
+            return history;
         }
         internal static ServiceReading ReadHistory()
         {
