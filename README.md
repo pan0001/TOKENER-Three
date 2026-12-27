@@ -2,6 +2,23 @@
 
 这是为 Windows 11 定制的 TOKENER 版本。基于 [Pengluxin/TOKENER](https://github.com/Pengluxin/TOKENER/tree/e4a2f8013244400ae9e4ba058f3bc709922134104974ee63afcbbc3c59760af7/01-Repository) 的 MIT 源码，保留其许可。原版安装可以保留。两个版本使用相同的本机偏好设置、隐私选择和单实例机制。切换时先从托盘菜单退出正在运行的版本。
 
+## Windows 一键安装
+
+登录有权访问此私有仓库的 GitHub 账户，打开 [Windows 安装包](https://github.com/pan0001/TOKENER-Three/releases/tag/v3.5.6.4)，下载 `TOKENER-Three-3.5.6.4-Setup-x64.exe`。适用于 Windows 11 x64。安装包已包含三环版程序，不需要预装原版 TOKENER、Git 或编译器。
+
+双击安装包，点「立即安装」。默认安装到当前用户的 `%LOCALAPPDATA%\Programs\TOKENER-Three`，建立开始菜单快捷方式并运行。首次安装默认随 Windows 登录启动，可以取消勾选。升级沿用已有的启动选择、偏好和缓存。运行中的 TOKENER 会先退出，原版程序文件保留。首次使用仍需确认应用内的协议。安装包不包含任何个人登录状态，需在本机登录相应的客户端。
+
+- Codex 使用本机已登录的 Codex 应用或 CLI。Claude 使用独立的 Claude 桌面版。
+- Gemini 优先复用安装目录 `tools\agy.exe` 或本机 `%LOCALAPPDATA%\agy\bin\agy.exe`。缺少时默认从 Google 下载 [Antigravity CLI](https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli) 1.6.4 的 Windows x64 版本，约 320 MB，核对 SHA-256 后安装到三环版专用目录。取消勾选或下载失败时仍可安装主程序，之后可再次运行安装包补齐。
+- 离线部署也可以把同一版本的官方 `agy.exe` 放在安装包旁。安装器只会复制校验值与指定版本一致的文件。CLI 不随 Git 仓库或发布包分发。
+- 在 Windows「设置 → 应用 → 已安装的应用」中卸载「TOKENER 三环版」。卸载保留偏好和用量缓存。关闭后可手动移除不再需要的缓存。
+
+安装包未使用代码签名证书。可将下列命令的结果与同一发布页的 `.sha256` 文件比对。
+
+~~~powershell
+Get-FileHash -Algorithm SHA256 .\TOKENER-Three-3.5.6.4-Setup-x64.exe
+~~~
+
 ## 使用
 
 从开始菜单打开「TOKENER 三环版」。悬停显示各周期的剩余额度和可用的重置时间。三个独立圆环横向排列。单击某个环打开该服务的用量，右键打开设置。任务栏空间较小时，默认样式自动切换为环内显示百分比。
@@ -66,6 +83,18 @@
 ~~~
 
 把 dist 下的 TOKENER.exe 与 LICENSE 放在独立目录。将经过签名与校验和验证的 Google 官方 agy.exe 放入该目录下的 tools 子目录，或使用本机默认的 LocalAppData\agy\bin\agy.exe。可参考 [Google 官方额度命令](https://antigravity.google/docs/cli/commands/usage/)。
+
+## 构建安装包
+
+完成主程序构建后，在项目根目录用 PowerShell 7 执行以下命令。
+
+~~~powershell
+.\installer\Build-Windows.ps1 -Test
+~~~
+
+脚本在临时目录准备 Inno Setup 6.7.3，校验工具包和编译器签名，也可以用 `-ISCC` 指定已安装的编译器。测试使用独立的临时安装目录、快捷方式和注册表项，验证安装、保留设置的升级、卸载和正式包离线提取。正式包与 SHA-256 校验文件输出到 `dist`。请只把它们作为私有 Release 附件上传。临时编译目录路径会输出到终端。
+
+无人值守部署可传 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`，可选 `/GOOGLE=0` 跳过 Google 组件，`/LAUNCH=0` 不在安装后启动。只提取文件时传 `/PORTABLE=1 /DIR="独立目录的绝对路径"`，此模式不改启动项、不注册卸载、不创建快捷方式。应用运行后仍按当前 Windows 用户保存设置和缓存。
 
 ## 恢复原版
 

@@ -18,3 +18,7 @@
 !src/ClaudeTokenUsage.cs
 !tests/
 !tests/ThreeTests.cs
+!installer/
+!installer/Windows.iss
+!installer/Build-Windows.ps1
+!installer/Test-Windows.ps1
