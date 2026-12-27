@@ -82,7 +82,7 @@
  [assembly: AssemblyDescription("TOKENER 任务栏用量工具")]
  [assembly: AssemblyVersion("3.5.6.0")]
 -[assembly: AssemblyFileVersion("3.5.6.0")]
-+[assembly: AssemblyFileVersion("3.5.6.4")]
++[assembly: AssemblyFileVersion("3.5.6.5")]
  
  namespace TOKENER
  {
@@ -2026,7 +2026,8 @@
 +++ b/src/Sync.cs
 @@ -14,7 +14,7 @@
          bool requireOnline;
-         int PollSeconds => panel.IsVisible && !settings && page!=View.CoffeePage && !prefs.Presenting ? Math.Min(15,Interval) : Interval;
+-        int PollSeconds => panel.IsVisible && !settings && page!=View.CoffeePage && !prefs.Presenting ? Math.Min(15,Interval) : Interval;
++        int PollSeconds => CodexSeconds();
          bool CanShowStats => prefs.Shows("Tokens") && data!=null && !data.NeedsLogin &&
 -            data.Error==null && data.Source!="本地记录";
 +            !data.Cached && data.Error==null && data.Source!="本地记录";

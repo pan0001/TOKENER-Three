@@ -69,6 +69,7 @@ namespace TOKENER
 
         void RefreshActive()
         {
+            activity[tokenSource].Touch(DateTime.UtcNow);
             if(tokenSource==0){Refresh();return;}
             var now=DateTime.UtcNow;
             if(tokenSource==1)

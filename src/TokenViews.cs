@@ -112,11 +112,13 @@ namespace TOKENER
             var prior=localSeries[index];
             if(index==tokenSource)DrawWeek();
             TokenSeries value;
-            try { value=await Task.Run(()=>index==1 ? GeminiUsage.Read(day) : ClaudeTokenUsage.Read(day,force?null:prior)); }
+            try { value=await Task.Run(()=>index==1 ? GeminiUsage.Read(day,null,prior) : ClaudeTokenUsage.Read(day,prior)); }
             catch(Exception){value=new TokenSeries(day){Issues=1};}
             localBusy[index]=false;
             if(panel.Dispatcher.HasShutdownStarted || localGeneration!=generation || day!=DateTime.Today ||
                 prefs.Presenting || !prefs.Shows("Tokens"))return;
+            if(value.Issues==0 && value.Records>0 && prior?.Days.Last()!=value.Days.Last())
+                activity[index].Touch(DateTime.UtcNow);
             ApplyLocalDays(index,value);
             if(index==tokenSource)DrawWeek();
             if(!ReferenceEquals(value,prior) && (index==2 || index==tokenSource))Render();
