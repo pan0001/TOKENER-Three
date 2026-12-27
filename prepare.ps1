@@ -13,7 +13,7 @@ try{
     $up=Join-Path $work "TOKENER-$revision\01-Repository"
     Push-Location -LiteralPath $up
     try{
-        foreach($source in 'App.cs','Badge.xaml','Panel.xaml','PetRings.cs','PlannerView.cs','Quota.cs','ReadingTip.cs','Ui.cs'){
+        foreach($source in 'App.cs','Analysis.cs','Navigation.cs','ReportView.cs','Taskbar.cs','TokenChart.cs','Badge.xaml','Panel.xaml','PetRings.cs','PlannerView.cs','Quota.cs','ReadingTip.cs','Ui.cs'){
             $path=Join-Path $up "src\$source"
             $text=[IO.File]::ReadAllText($path).Replace([string][char]13,'')
             [IO.File]::WriteAllText($path,$text,[Text.UTF8Encoding]::new($false))

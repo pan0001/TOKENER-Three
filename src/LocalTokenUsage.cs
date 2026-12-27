@@ -1,0 +1,182 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace TOKENER
+{
+    internal sealed class TokenSeries
+    {
+        internal const int Length=62;
+        internal readonly long?[] Days=new long?[Length];
+        internal readonly long[] Input=new long[Length], Output=new long[Length], Cache=new long[Length];
+        internal readonly DateTime End;
+        internal int Files,Issues,Records;
+        internal TokenSeries(DateTime today) { End=today.Date; }
+        internal void Add(DateTime when,long input,long output,long cached)
+        {
+            int i=Length-1-(End-when.Date).Days;
+            if(i<0 || i>=Length || input<0 || output<0 || cached<0) return;
+            checked
+            {
+                long total=input+output+cached;
+                Days[i]=Days[i].GetValueOrDefault()+total;
+                Input[i]+=input; Output[i]+=output; Cache[i]+=cached;
+                Records++;
+            }
+        }
+        internal static bool Safe(FileSystemInfo item) =>
+            item.Exists && (item.Attributes & FileAttributes.ReparsePoint)==0;
+        internal static IEnumerable<FileInfo> Under(DirectoryInfo root,string pattern)
+        {
+            if(!Safe(root)) return Enumerable.Empty<FileInfo>();
+            return root.EnumerateFiles(pattern).Where(Safe);
+        }
+    }
+
+    // Windows ships winsqlite3. Only read the generation metadata and step timestamps.
+    // Do not copy or open the full-text index, step_payload, or chat transcripts.
+    internal static class GeminiUsage
+    {
+        const string Library="winsqlite3.dll";
+        [DllImport(Library,CallingConvention=CallingConvention.Cdecl)]
+        static extern int sqlite3_open_v2(byte[] path,out IntPtr db,int flags,IntPtr vfs);
+        [DllImport(Library,CallingConvention=CallingConvention.Cdecl)]
+        static extern int sqlite3_close(IntPtr db);
+        [DllImport(Library,CallingConvention=CallingConvention.Cdecl)]
+        static extern int sqlite3_prepare_v2(IntPtr db,byte[] sql,int count,out IntPtr stmt,IntPtr tail);
+        [DllImport(Library,CallingConvention=CallingConvention.Cdecl)]
+        static extern int sqlite3_step(IntPtr stmt);
+        [DllImport(Library,CallingConvention=CallingConvention.Cdecl)]
+        static extern int sqlite3_finalize(IntPtr stmt);
+        [DllImport(Library,CallingConvention=CallingConvention.Cdecl)]
+        static extern int sqlite3_column_bytes(IntPtr stmt,int col);
+        [DllImport(Library,CallingConvention=CallingConvention.Cdecl)]
+        static extern IntPtr sqlite3_column_blob(IntPtr stmt,int col);
+        static byte[] Utf(string value)=>Encoding.UTF8.GetBytes(value+"\0");
+        static IEnumerable<byte[]> Rows(IntPtr db,string sql)
+        {
+            IntPtr stmt;
+            if(sqlite3_prepare_v2(db,Utf(sql),-1,out stmt,IntPtr.Zero)!=0) throw new InvalidDataException();
+            try
+            {
+                int rc;
+                while((rc=sqlite3_step(stmt))==100)
+                {
+                    IntPtr address=sqlite3_column_blob(stmt,0);
+                    int size=sqlite3_column_bytes(stmt,0);
+                    if(address==IntPtr.Zero || size==0) continue;
+                    if(size<0 || size>4*1024*1024) throw new InvalidDataException();
+                    byte[] bytes=new byte[size];
+                    Marshal.Copy(address,bytes,0,size);
+                    yield return bytes;
+                }
+                if(rc!=101) throw new IOException("SQLite read failed.");
+            }
+            finally { sqlite3_finalize(stmt); }
+        }
+
+        // Walk the specific protobuf fields needed for accounting. Skip all unknown
+        // fields, with length checks for partial writes or a different schema.
+        struct Wire
+        {
+            readonly byte[] buffer;
+            readonly int start,stop;
+            internal Wire(byte[] bytes):this(bytes,0,bytes.Length){}
+            Wire(byte[] bytes,int p,int len){buffer=bytes;start=p;stop=p+len;}
+            ulong Var(ref int i)
+            {
+                ulong n=0;
+                for(int shift=0;shift<=63 && i<stop;shift+=7)
+                {
+                    byte b=buffer[i++];
+                    if(shift==63 && b>1) break;
+                    n|=(ulong)(b&127)<<shift;
+                    if(b<128)return n;
+                }
+                throw new InvalidDataException();
+            }
+            bool Find(int field,int wire,out Wire slice,out long number)
+            {
+                int i=start;
+                slice=default(Wire);number=0;
+                while(i<stop)
+                {
+                    ulong tag=Var(ref i);
+                    int kind=(int)(tag&7);
+                    bool match=kind==wire && tag>>3==(ulong)field;
+                    if(kind==0)
+                    {
+                        ulong v=Var(ref i);
+                        if(match){number=checked((long)v);return true;}
+                        continue;
+                    }
+                    int n;
+                    if(kind==2)n=checked((int)Var(ref i));
+                    else if(kind==1 || kind==5)n=kind==1?8:4;
+                    else throw new InvalidDataException();
+                    if(n>stop-i)throw new InvalidDataException();
+                    if(match){slice=new Wire(buffer,i,n);return true;}
+                    i+=n;
+                }
+                return false;
+            }
+            internal long Number(int n){Find(n,0,out _,out long v);return v;}
+            internal Wire Part(int n){Find(n,2,out Wire part,out _);return part;}
+            internal string Name => stop==start || stop-start>160 ? "" : Encoding.UTF8.GetString(buffer,start,stop-start);
+            internal string Id => stop==start || stop-start>160 ? "" : Convert.ToBase64String(buffer,start,stop-start);
+        }
+        internal static TokenSeries Read(DateTime today,string home=null)
+        {
+            var result=new TokenSeries(today);
+            var seen=new HashSet<string>(StringComparer.Ordinal);
+            string root=home ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".gemini");
+            foreach(string kind in new[]{"antigravity","antigravity-cli"})
+            try
+            {
+                var dir=new DirectoryInfo(Path.Combine(root,kind,"conversations"));
+                foreach(var file in TokenSeries.Under(dir,"*.db"))
+                {
+                    if(!Guid.TryParse(file.Name.Substring(0,file.Name.Length-3),out _)) continue;
+                    IntPtr db=IntPtr.Zero;
+                    try
+                    {
+                        // SQLITE_OPEN_READONLY. An unavailable database never becomes a zero day.
+                        if(sqlite3_open_v2(Utf(file.FullName),out db,1,IntPtr.Zero)!=0) throw new IOException();
+                        result.Files++;
+                        var stamps=new Dictionary<string,DateTime>();
+                        foreach(var row in Rows(db,"SELECT metadata FROM steps WHERE metadata IS NOT NULL"))
+                        {
+                            var step=new Wire(row);
+                            string id=step.Part(9).Part(7).Id;
+                            if(id.Length==0)continue;
+                            long time=step.Part(1).Number(1);
+                            if(time>0 && time<=253402300799L && !stamps.ContainsKey(id))
+                                stamps.Add(id,DateTimeOffset.FromUnixTimeSeconds(time).LocalDateTime);
+                        }
+                        foreach(var row in Rows(db,"SELECT data FROM gen_metadata WHERE data IS NOT NULL"))
+                        {
+                            Wire gen=new Wire(row).Part(1);
+                            if(!gen.Part(19).Name.StartsWith("gemini-",StringComparison.OrdinalIgnoreCase))continue;
+                            Wire stats=gen.Part(4);
+                            string id=stats.Part(7).Id;
+                            if(id.Length==0 || !stamps.TryGetValue(id,out DateTime time)){result.Issues++; continue;}
+                            if(!seen.Add(id))continue;
+                            long input=stats.Number(2),output=stats.Number(3),write=stats.Number(4),cache=stats.Number(5);
+                            // Output already includes thinking. Fields 9 and 10 split
+                            // the total into reasoning and visible output, never add both again.
+                            if(input==0 && output==0 && write==0 && cache==0){result.Issues++; continue;}
+                            result.Add(time,checked(input+write),output,cache);
+                        }
+                    }
+                    catch(Exception){result.Issues++;}
+                    finally{if(db!=IntPtr.Zero)sqlite3_close(db);}
+                }
+            }
+            catch(Exception){result.Issues++;}
+            return result;
+        }
+    }
+}

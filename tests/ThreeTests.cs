@@ -15,6 +15,13 @@ namespace TOKENER
         internal void CheckRender(QuotaSnapshot c,ServiceReading a,ServiceReading d,string prefix)
         {
             data=c;
+            if(prefix==".dev/live")
+            {
+                weekEnd=DateTime.Today;
+                week=System.Threading.Tasks.Task.Run(()=>QuotaReader.ReadWeek(weekEnd,60,c.Scope)).Result;
+                Console.WriteLine("Codex token history available: "+(week!=null && week.Any(n=>n.HasValue)));
+                DrawWeek();
+            }
             google=a;claude=d;
             Render();
             var badgeFace=(FrameworkElement)badge.Content;
@@ -31,17 +38,85 @@ namespace TOKENER
                     var frame=new DrawingVisual();
                     using(var dc=frame.RenderOpen()){
                         dc.DrawRectangle(Visuals.Brush("PreviewBar"),null,new Rect(size));
-                        dc.DrawRectangle(new VisualBrush(target),null,new Rect(size));
                     }
                     bitmap.Render(frame);
                 }
-                else bitmap.Render(target);
+                bitmap.Render(target);
                 var png=new PngBitmapEncoder();
                 png.Frames.Add(BitmapFrame.Create(bitmap));
                 using(var file=File.Create(path)) png.Save(file);
             }
             Image(badgeFace,badge.Width,40,4,prefix+"-badge.png",true);
             Image(detailFace,panel.Width,panel.Height,1,prefix+"-panel.png",false);
+            double Left(int i)=>B<Grid>("Disk"+i).TranslatePoint(new Point(),badgeFace).X;
+            if(Left(2)-Left(1)<31 || Left(3)-Left(2)<31)throw new Exception("overlapping rings");
+            void VerifyClicks()
+            {
+                for(int n=0;n<3;n++)
+                    if(ServiceAt(Left(n+1)+15,badge.Width)!=n)throw new Exception("ring hit target");
+            }
+            VerifyClicks();
+            FitRings(150);
+            Image(badgeFace,badge.Width,40,4,prefix+"-compact.png",true);
+            if(badge.Width>150 || Left(2)-Left(1)<34 || Left(3)-Left(2)<34 || !compactRings)
+                throw new Exception("compact rings");
+            VerifyClicks();
+            FitRings(500);
+            if(prefix==".dev/demo")
+            {
+                prefs.Format=1;
+                LayoutRings();
+                if(badge.Width>120 || B<StackPanel>("Info1").Visibility==Visibility.Visible)throw new Exception("rings only");
+                prefs.Format=2;
+                LayoutRings();
+                if(B<Grid>("Disk2").Visibility==Visibility.Visible)throw new Exception("numbers only");
+                prefs.Format=0;
+                LayoutRings();
+                var day=DateTime.Today;
+                localSeries[2]=new TokenSeries(day);
+                localSeries[2].Add(day,100,30,20);
+                localSeries[2].Add(day.AddDays(-10),200,10,15);
+                var original=week;
+                SelectSource(2);
+                EnterPage(View.AnalysisPage);
+                if(report.Total!=150 || report.Known!=1 || report.Days.Length!=7)throw new Exception("Claude week");
+                P<RadioButton>("Range14").IsChecked=true;
+                if(report.Total!=375 || report.Known!=2 || report.Days.Length!=14)throw new Exception("Claude fortnight");
+                if(week!=original || P<Button>("GoalFromAnalysis").Visibility==Visibility.Visible)
+                    throw new Exception("provider budget separation");
+                P<RadioButton>("Range7").IsChecked=true;
+                P<RadioButton>("ReportSource0").IsChecked=true;
+                if(tokenSource!=0 || P<RadioButton>("UsageSource0").IsChecked!=true)throw new Exception("return to Codex");
+                Back();
+                ClearLocalTokens();
+            }
+            if(prefix==".dev/live")
+            {
+                localSeries[1]=GeminiUsage.Read(DateTime.Today);
+                localSeries[2]=ClaudeTokenUsage.Read(DateTime.Today);
+                foreach(int i in new[]{1,2})
+                {
+                    var t=localSeries[i];
+                    Console.WriteLine("Token source {0}: files={1} issues={2} rows={3} input={4} output={5} cache={6}",
+                        i,t.Files,t.Issues,t.Records,t.Input.Sum(),t.Output.Sum(),t.Cache.Sum());
+                    P<RadioButton>("UsageSource"+i).IsChecked=true;
+                    Image(detailFace,panel.Width,panel.Height,1,prefix+"-usage"+i+".png",false);
+                    if(tokenSource!=i || P<RadioButton>("ReportSource"+i).IsChecked!=true)throw new Exception("provider selection");
+                    EnterPage(View.AnalysisPage);
+                    P<RadioButton>("Range30").IsChecked=true;
+                    DrawAnalysis();
+                    Image(detailFace,panel.Width,panel.Height,1,prefix+"-report"+i+".png",false);
+                    Console.WriteLine("30 days: {0} known, {1} tokens",report.Known,report.Total);
+                    if(report.Total!=t.Days.Skip(TokenSeries.Length-30).Sum(n=>(decimal)n.GetValueOrDefault()) ||
+                        report.Known!=t.Days.Skip(TokenSeries.Length-30).Count(n=>n.HasValue))
+                        throw new Exception("usage report");
+                    P<RadioButton>("RangeMonth").IsChecked=true;
+                    if(report.Days.Length!=DateTime.Today.Day)throw new Exception("monthly range");
+                    P<RadioButton>("Range7").IsChecked=true;
+                    Back();
+                }
+                SelectSource(0);
+            }
             if(B<TextBlock>("Value2").Text!=Compact(a.Current) || B<TextBlock>("Value3").Text!=Compact(d.Current)+(d.Snapshot?"*":"") ||
                 B<Canvas>("GoogleRing").Children.Count!=(a.Current!=null && a.Current.UsedPercent<100?8:4))
                 throw new Exception("rendered values");
@@ -80,6 +155,19 @@ internal static class ThreeTests
             Check(ClaudePanel.Parse(screen.Where(s=>!s.Contains("0%")),now)==null,"no Fable fallback");
             Check(ClaudePanel.Parse(new[]{"Current session","12% used","Weekly limits","All models","75% used"},now).Current.UsedPercent==75,"English");
             Check(ServiceReading.Limiting(new QuotaWindow{ResetUtc=now.AddMinutes(-2), UsedPercent=100},a.Five)==a.Five,"reset");
+            var today=DateTime.Today;
+            string testTime=DateTimeOffset.Now.ToString("o");
+            string sample="{\"type\":\"assistant\",\"timestamp\":\""+testTime+"\",\"message\":{\"id\":\"sample\",\"content\":[{\"text\":\"not counted\"}],\"usage\":{\"input_tokens\":10,\"output_tokens\":7,\"cache_creation_input_tokens\":4,\"cache_read_input_tokens\":100}}}";
+            string result="{\"type\":\"result\",\"timestamp\":\""+testTime+"\",\"uuid\":\"total\",\"usage\":{\"input_tokens\":100,\"output_tokens\":21}}";
+            var file=new FileInfo(".dev/audit.jsonl");
+            File.WriteAllLines(file.FullName,new[]{sample,sample.Replace("tokens\":7","tokens\":8"),sample,result,sample.Replace("assistant","user")});
+            var token=ClaudeTokenUsage.ReadFiles(today,new[]{file,file});
+            Check(token.Records==1 && token.Days.Last()==122 && token.Input.Last()==14 && token.Output.Last()==8 &&
+                token.Cache.Last()==100 && !token.Days.First().HasValue && token.Issues==0,"stream ids, totals, cache, unknown days");
+            File.WriteAllLines(file.FullName,new[]{result,result});
+            token=ClaudeTokenUsage.ReadFiles(today,new[]{file});
+            Check(token.Records==1 && token.Days.Last()==121,"audit result fallback");
+            File.Delete(file.FullName);
             var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
             Visuals.Initialize();
             var prefs=new Preferences {Animations=false,PetEnabled=false};
@@ -100,11 +188,15 @@ internal static class ThreeTests
                 var g=OtherQuotas.ReadGoogle(Environment.GetEnvironmentVariable("TOKENER_TEST_AGY"));
                 var r=System.Threading.Tasks.Task.Run(()=>OtherQuotas.ReadClaude()).Result;
                 Console.WriteLine("Google: "+g.State+", Claude: "+r.State+"; source="+(r.FromPanel?"settings":"history"));
+                // Keep the same online channel for account/usage/read as in Meter.Start.
+                Action<QuotaSnapshot> listen=update=>{};
+                QuotaReader.Updated+=listen;
                 var live=System.Threading.Tasks.Task.Run(()=>QuotaReader.Read()).Result;
                 Console.WriteLine("Codex connected: "+live.HasWindows+" "+live.Error);
                 
                 meter.CheckRender(live,g,r,".dev/live");
                 if(r.Current==null) meter.CheckRender(live,g,snapshot,".dev/snapshot");
+                QuotaReader.Updated-=listen;
                 QuotaReader.Stop();
                 Check(g.Current!=null && live.HasWindows,"online providers");
             }

@@ -30,7 +30,7 @@ namespace TOKENER
             {
                 await Task.Delay(2500);
                 if(badge.Dispatcher.HasShutdownStarted) return;
-                var state=new { Visible=badge.IsVisible, BadgeWidth=badge.ActualWidth, BadgeHeight=badge.ActualHeight,
+                var state=new { Visible=badge.IsVisible, Compact=compactRings, RingCount=Enumerable.Range(1,3).Count(k=>B<Grid>("Disk"+k).IsVisible), BadgeWidth=badge.ActualWidth, BadgeHeight=badge.ActualHeight,
                     Codex=data?.HasWindows==true, Google=google.State.ToString(), Claude=claude.State.ToString(),
                     FromUsagePage=claude.FromPanel, Snapshot=claude.Snapshot, GoogleSegments=B<Canvas>("GoogleRing").Children.Count,
                     ClaudeKnown=claude.Current!=null, LocalSessions=QuotaReader.AllowSessions };
@@ -67,6 +67,7 @@ namespace TOKENER
 
         void RefreshAll()
         {
+            FetchLocalTokens(true);
             var now=DateTime.UtcNow;
             if((now-lastGoogle).TotalSeconds>=10) nextGoogle=now;
             nextClaude=now;
@@ -111,37 +112,63 @@ namespace TOKENER
         string ServiceSummary(QuotaWindow codex) =>
             "Codex "+Compact(codex)+" · Gemini "+Compact(google.Current)+" · Claude "+Compact(claude.Current);
 
+        double availableWidth=double.PositiveInfinity;
+        bool compactRings;
+        bool NeedCompact => prefs.Format==0 && availableWidth<Math.Ceiling(252*Zoom);
+        void FitRings(double space)
+        {
+            availableWidth=space;
+            if(compactRings!=NeedCompact) LayoutRings();
+        }
+
+        void LayoutRings()
+        {
+            compactRings=NeedCompact;
+            bool rings=prefs.Format!=2, numbers=prefs.Format!=1;
+            bool side=numbers && !compactRings;
+            bool labels=prefs.Shows("Labels");
+            int diameter=compactRings ? 32 : 31;
+            for(int i=1;i<=3;i++)
+            {
+                B<Grid>("Disk"+i).ShowPart(rings);
+                var box=B<Viewbox>(i==1?"RingBox":"RingBox"+i);
+                box.Width=box.Height=diameter;
+                B<Viewbox>("LabelBox"+i).ShowPart(compactRings);
+                B<StackPanel>("Info"+i).ShowPart(side);
+                B<StackPanel>("Info"+i).Margin=new Thickness(rings ? 4 : 0,0,0,0);
+                B<TextBlock>("Tag"+i).ShowPart(labels);
+            }
+            var zoom=B<ScaleTransform>("BadgeZoom");
+            zoom.ScaleX=zoom.ScaleY=Zoom;
+            int group=6+(rings?diameter:0)+(side ? (rings ? 45 : 41) : 0);
+            badge.Width=Math.Ceiling((6+3*group)*Zoom);
+            UpdateBadgePreviews();
+        }
+
         void RenderServices(QuotaWindow codex,bool local,bool show)
         {
             var values=new[]{codex,google.Current,claude.Current};
             DrawSolid("Outer",codex,14.2,Visuals.Brush("Outer"));
             DrawGoogle(values[1]);
-            DrawSolid("Inner",values[2],5.6,Orange);
+            DrawSolid("Inner",values[2],14.2,Orange);
             B<Path>("Outer").Opacity=local ? .65 : 1;
-            var box=B<Viewbox>("RingBox");
-            bool rings=prefs.Format!=2, numbers=prefs.Format!=1, labels=prefs.Shows("Labels");
-            box.ShowPart(rings);
-            box.Margin=new Thickness(0,0,numbers?6:0,0);
-            B<StackPanel>("Percentages").ShowPart(numbers);
-            P<CheckBox>("OptLabels").IsEnabled=numbers;
+            P<CheckBox>("OptLabels").IsEnabled=prefs.Format!=1;
             for(int i=0;i<3;i++)
             {
-                var number=B<TextBlock>("Value"+(i+1));
                 var w=values[i];
-                B<TextBlock>("Tag"+(i+1)).ShowPart(labels);
-                number.Text=Compact(w);
-                if(i==2 && claude.Snapshot) {number.Text=number.Text+"*";number.FontSize=9.5;}
-                else number.FontSize=10.5;
-                number.Opacity=w==null ? .65 : i==0 && local ? .7 : 1;
-                number.Foreground=Visuals.Brush(w?.IsLow==true ? "BarAlert" : "BarText");
+                string text=Compact(w)+(i==2 && claude.Snapshot ? "*" : "");
+                foreach(var key in new[]{"Value","Center"})
+                {
+                    var number=B<TextBlock>(key+(i+1));
+                    number.Text=text;
+                    number.Opacity=w==null ? .65 : i==0 && local ? .7 : 1;
+                    number.Foreground=Visuals.Brush(w?.IsLow==true ? "BarAlert" : "BarText");
+                }
             }
-            var zoom=B<ScaleTransform>("BadgeZoom");
-            zoom.ScaleX=zoom.ScaleY=Zoom;
-            badge.Width=Math.Ceiling((12+(rings?35:0)+(rings && numbers?6:0)+(numbers?(labels?72:34):0))*Zoom);
-            UpdateBadgePreviews(!numbers);
+            LayoutRings();
             P<TextBlock>("PaletteName").Text=Visuals.PaletteName(prefs.Palette);
             P<TextBlock>("BarPreviewHint").Text=show ?
-                Ui.T("从外到内为 Codex、Gemini、Claude。每项取剩余最少的周期。","Outside in: Codex, Gemini, Claude. Lowest remaining limit per service.") :
+                Ui.T("从左到右为 Codex、Gemini、Claude。每项取剩余最少的周期。","Left to right · Codex, Gemini, Claude. Lowest remaining limit per service.") :
                 Ui.T("已隐藏，可从系统托盘打开","Hidden · open from tray");
             P<Rectangle>("BarPreview").Opacity=show ? 1 : .45;
             P<TextBlock>("GroupCaption").Text=Ui.T("剩余额度","Remaining");
@@ -157,6 +184,11 @@ namespace TOKENER
                 Cell("Five",row.Five);
                 Cell("Week",row.Week);
             }
+            var limits=new[]{data?.Primary,data?.Secondary};
+            Row("Cx",new ServiceReading{
+                Five=prefs.Shows("Short") ? limits.FirstOrDefault(w=>w?.Minutes==300) : null,
+                Week=prefs.Shows("Week") ? limits.FirstOrDefault(w=>w?.Minutes==10080) : null
+            });
             Row("Ag",google);
             Row("Cl",claude);
             string State(ServiceReading row,bool cl) => row.Current==null ? row.Status(cl) : row.At.ToLocalTime().ToString("HH:mm");
@@ -190,7 +222,7 @@ namespace TOKENER
             googleShape=shape;
             var ring=B<Canvas>("GoogleRing");
             ring.Children.Clear();
-            const double radius=9.9;
+            const double radius=14.2;
             bool reverse=prefs.Counterclockwise;
             Point At(double t) => new Point(16+(reverse?-1:1)*radius*Math.Sin(t*2*Math.PI),16-radius*Math.Cos(t*2*Math.PI));
             void Segment(double from,double to,int index,bool background)
