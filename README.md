@@ -1,10 +1,14 @@
 # TOKENER 三环版
 
-这是为 Windows 11 定制的 TOKENER 版本。基于 [Pengluxin/TOKENER](https://github.com/Pengluxin/TOKENER/tree/e4a2f8013244400ae9e4ba058f3bc709922134104974ee63afcbbc3c59760af7/01-Repository) 的 MIT 源码，保留其许可。原版安装可以保留。两个版本使用相同的本机偏好设置、隐私选择和单实例机制。切换时先从托盘菜单退出正在运行的版本。
+在 Windows 11 任务栏上用三个独立圆环查看 **Codex、Antigravity 中的 Gemini 和 Claude 桌面版** 的剩余额度。点击任意圆环，可以看该服务的周期额度、重置时间和 Token 用量。断线时会标明缓存时间，恢复连接后自动更新。
+
+**[下载 Windows 11 x64 一键安装包](https://github.com/pan0001/TOKENER-Three/releases/download/v3.5.6.4/TOKENER-Three-3.5.6.4-Setup-x64.exe)**　·　[版本说明](https://github.com/pan0001/TOKENER-Three/releases/tag/v3.5.6.4)　·　[SHA-256 校验文件](https://github.com/pan0001/TOKENER-Three/releases/download/v3.5.6.4/TOKENER-Three-3.5.6.4-Setup-x64.exe.sha256)
+
+这是基于 [Pengluxin/TOKENER](https://github.com/Pengluxin/TOKENER/tree/e4a2f8013244400ae9e4ba058f3bc709922134104974ee63afcbbc3c59760af7/01-Repository) 的独立社区版本，保留上游 [MIT 许可](LICENSE)。三环版与原版共用偏好设置和隐私选择，一次运行其中一个版本。安装时可以保留原版。
 
 ## Windows 一键安装
 
-登录有权访问此私有仓库的 GitHub 账户，打开 [Windows 安装包](https://github.com/pan0001/TOKENER-Three/releases/tag/v3.5.6.4)，下载 `TOKENER-Three-3.5.6.4-Setup-x64.exe`。适用于 Windows 11 x64。安装包已包含三环版程序，不需要预装原版 TOKENER、Git 或编译器。
+当前版本为 3.5.6.4，安装包约 25 MB。无需预装原版 TOKENER、Git 或编译器。
 
 双击安装包，点「立即安装」。默认安装到当前用户的 `%LOCALAPPDATA%\Programs\TOKENER-Three`，建立开始菜单快捷方式并运行。首次安装默认随 Windows 登录启动，可以取消勾选。升级沿用已有的启动选择、偏好和缓存。运行中的 TOKENER 会先退出，原版程序文件保留。首次使用仍需确认应用内的协议。安装包不包含任何个人登录状态，需在本机登录相应的客户端。
 
@@ -72,7 +76,7 @@ Get-FileHash -Algorithm SHA256 .\TOKENER-Three-3.5.6.4-Setup-x64.exe
 
 ## 构建
 
-私有仓库只保留三环改动、构建文件、许可和测试。已有完整工作目录时跳过第一步。
+仓库以补丁和新增源文件保留对上游的改动，另含构建脚本、许可和测试。已有完整工作目录时跳过第一步。
 
 1. 在新目录取回此仓库后，使用 PowerShell 7 运行 prepare.ps1。它从上面固定的提交取回源文件、核对归档摘要并应用补丁，需要 Git。
 2. 在默认目录安装 TOKENER v3.5.3。构建脚本核对原版程序的 SHA-256 并从本机副本准备既有桌宠资源。编译使用 .NET Framework 4.8 和 Roslyn C# 编译器，可用 Microsoft.Net.Compilers.Toolset 4.12.0 的 tasks/net472/csc.exe。
@@ -86,13 +90,13 @@ Get-FileHash -Algorithm SHA256 .\TOKENER-Three-3.5.6.4-Setup-x64.exe
 
 ## 构建安装包
 
-完成主程序构建后，在项目根目录用 PowerShell 7 执行以下命令。
+请先取回 [release/windows 分支](https://github.com/pan0001/TOKENER-Three/tree/release/windows)，该分支包含安装器源码和测试。按上节步骤构建主程序后，在项目根目录用 PowerShell 7 执行以下命令。
 
 ~~~powershell
 .\installer\Build-Windows.ps1 -Test
 ~~~
 
-脚本在临时目录准备 Inno Setup 6.7.3，校验工具包和编译器签名，也可以用 `-ISCC` 指定已安装的编译器。测试使用独立的临时安装目录、快捷方式和注册表项，验证安装、保留设置的升级、卸载和正式包离线提取。正式包与 SHA-256 校验文件输出到 `dist`。请只把它们作为私有 Release 附件上传。临时编译目录路径会输出到终端。
+脚本在临时目录准备 Inno Setup 6.7.3，校验工具包和编译器签名，也可以用 `-ISCC` 指定已安装的编译器。测试使用独立的临时安装目录、快捷方式和注册表项，验证安装、保留设置的升级、卸载和正式包离线提取。正式包与 SHA-256 校验文件输出到 `dist`。发布时将安装包和校验文件一同添加到 GitHub Release。临时编译目录路径会输出到终端。
 
 无人值守部署可传 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`，可选 `/GOOGLE=0` 跳过 Google 组件，`/LAUNCH=0` 不在安装后启动。只提取文件时传 `/PORTABLE=1 /DIR="独立目录的绝对路径"`，此模式不改启动项、不注册卸载、不创建快捷方式。应用运行后仍按当前 Windows 用户保存设置和缓存。
 
