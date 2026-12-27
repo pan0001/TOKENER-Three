@@ -55,6 +55,34 @@ namespace TOKENER
             var reload=new UsageCache(path);
             LoadUsage(reload);
             Render();
+            lastGoogle=now;
+            RequestGoogle(now.AddSeconds(2));
+            RequestGoogle(now.AddSeconds(3));
+            assert(manualGoogle && nextGoogle==now.AddSeconds(10),"Google clicks share one pending check");
+            readingGoogle=true;
+            manualGoogle=false;
+            RequestGoogle(now.AddSeconds(12));
+            readingGoogle=false;
+            ScheduleGoogle(now.AddSeconds(13),180,true);
+            assert(manualGoogle && nextGoogle==now.AddSeconds(13),"retry click during a local hint check");
+            ScheduleGoogle(now.AddSeconds(14),180,false);
+            assert(!manualGoogle && nextGoogle>now.AddSeconds(14),"online request satisfies queued clicks");
+            RequestGoogle(now.AddMinutes(-1));
+            assert(manualGoogle && nextGoogle==now.AddMinutes(-1),"clock rollback bypasses cooldown");
+            manualGoogle=false;
+            nextGoogle=lastGoogle=googleNormal=default(DateTime);
+            var status=P<TextBlock>("Status");
+            clock.Start();
+            try
+            {
+                status.Text="deferred";
+                Render();
+                assert(DeferPanel && status.Text=="deferred","invisible panel defers detail updates");
+                openingPanel=true;
+                Render();
+                assert(!DeferPanel && status.Text.Contains("重试"),"opening panel restores latest detail");
+            }
+            finally { openingPanel=false; clock.Stop(); }
             assert(data.Cached && !data.Verified && data.Primary.UsedPercent==70 && !CanShowStats &&
                 CanViewActive && cachedDays.All(x=>x) && week.Last()==1000 && week[58]==0,"offline restart and reported zero");
             assert(CodexFallback(new QuotaSnapshot{Error="offline"}).Cached &&
@@ -328,6 +356,56 @@ internal static class ThreeTests
     [System.Runtime.InteropServices.DllImport("winsqlite3.dll",CallingConvention=System.Runtime.InteropServices.CallingConvention.Cdecl)]
     static extern int sqlite3_close(IntPtr db);
 
+    static void TestGoogleRefresh()
+    {
+        var policy=new GoogleRefresh();
+        var start=DateTime.UtcNow;
+        var tick=start;
+        int launches=0;
+        string stamp="unchanged";
+        var reset=start.AddHours(1);
+        ServiceReading Read()
+        {
+            launches++;
+            return new ServiceReading{At=tick,State=ReadingState.Ok,
+                Five=new QuotaWindow{Minutes=300,UsedPercent=17,ResetUtc=reset}};
+        }
+        ServiceReading Poll(int minutes,bool force=false)
+        {
+            tick=start.AddMinutes(minutes);
+            return policy.Check(tick,force,true,()=>stamp,Read);
+        }
+        Check(Poll(0).State==ReadingState.Ok,"Google cold start checks online");
+        for(int m=3;m<=12;m+=3)
+        {
+            var row=Poll(m);
+            Check(launches==1 && row.Reused && row.State==ReadingState.Cached && row.At==start &&
+                row.Five.UsedPercent==17,"idle Google sample keeps original time "+m);
+            if(m==12)Check(GoogleRefresh.Next(tick,600,row)==start.AddMinutes(15),"idle deadline bounded");
+        }
+        Check(!Poll(15).Reused && launches==2,"Google rechecks after 15 minutes");
+        stamp="changed";
+        Check(!Poll(18).Reused && launches==3,"local activity checks online");
+        reset=start.AddMinutes(21);
+        Check(!Poll(19,true).Reused && launches==4,"manual Google refresh");
+        Check(GoogleRefresh.Next(start.AddMinutes(20),180,Poll(20))==reset.AddSeconds(2),"reset wakes scheduler");
+        Check(!Poll(21).Reused && launches==5,"expired window requires online query");
+        reset=start.AddHours(2);
+        stamp=null;
+        Check(!Poll(22).Reused && launches==6,"unknown activity checks online");
+        stamp="stable";
+        Poll(23);
+        bool touched=false;
+        Check(!policy.Check(tick,false,false,()=>{ touched=true; return stamp; },Read).Reused &&
+            !touched && launches==8,"disabled statistics skip file activity");
+        Poll(24);
+        Check(!policy.Check(tick,false,true,()=>throw new IOException(),Read).Reused &&
+            launches==10,"inaccessible activity checks online");
+        Poll(25);
+        policy.Check(tick,true,true,()=>stamp,()=>new ServiceReading{State=ReadingState.Failed});
+        Check(!Poll(26).Reused && launches==12,"Google failures invalidate reuse");
+    }
+
     static void TestIncremental(DateTime today,string sample,string result)
     {
         string root=Path.GetFullPath(Path.Combine(".dev","incremental-"+Guid.NewGuid().ToString("N")));
@@ -387,6 +465,9 @@ internal static class ThreeTests
             var over=ClaudeTokenUsage.ReadFiles(today,new[]{a},null,tail);
             Check(over.Issues==1 && over.Records==3,"oversized usage rejected");
 
+            Check(GeminiUsage.ActivityStamp(Path.Combine(root,"absent"))==null,"no Google activity source");
+            string idle=GeminiUsage.ActivityStamp(root);
+            Check(idle!=null && idle==GeminiUsage.ActivityStamp(root),"stable empty conversations");
             string path=Path.Combine(dir,Guid.NewGuid()+".db");
             int rc=sqlite3_open_v2(System.Text.Encoding.UTF8.GetBytes(path+"\0"),out db,6,IntPtr.Zero);
             Check(rc==0,"open test database");
@@ -396,6 +477,8 @@ internal static class ThreeTests
             }
             Sql("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE steps(metadata BLOB); CREATE TABLE gen_metadata(data BLOB);");
             var empty=GeminiUsage.Read(today,root);
+            var stamp=GeminiUsage.ActivityStamp(root);
+            Check(stamp!=null && stamp!=idle && stamp==GeminiUsage.ActivityStamp(root),"new Google activity source");
             Check(empty.Files==1 && empty.Issues==0 && empty.Records==0,"empty database");
             Check(empty==GeminiUsage.Read(today,root,empty),"reuse unchanged WAL");
             // A small protobuf fixture for a step and a Gemini generation.
@@ -414,6 +497,7 @@ internal static class ThreeTests
             byte[] counters=key.Concat(Num(2,11)).Concat(Num(3,6)).Concat(Num(5,3)).ToArray();
             byte[] gen=Field(1,Field(19,System.Text.Encoding.ASCII.GetBytes("gemini-test")).Concat(Field(4,counters)).ToArray());
             Sql("BEGIN;INSERT INTO steps VALUES(X'"+Hex(meta)+"');INSERT INTO gen_metadata VALUES(X'"+Hex(gen)+"');COMMIT;");
+            Check(stamp!=GeminiUsage.ActivityStamp(root),"WAL commit invalidates Google activity hint");
             var full=GeminiUsage.Read(today,root,empty);
             Check(full!=empty && full.Issues==0 && full.Days.Last()==20 && full.Records==1,"pending WAL commit detected");
             Check(GeminiUsage.Read(today,root,full)==full,"reuse populated database");
@@ -506,6 +590,7 @@ internal static class ThreeTests
             string testTime=DateTimeOffset.Now.ToString("o");
             string sample="{\"type\":\"assistant\",\"timestamp\":\""+testTime+"\",\"message\":{\"id\":\"sample\",\"content\":[{\"text\":\"not counted\"}],\"usage\":{\"input_tokens\":10,\"output_tokens\":7,\"cache_creation_input_tokens\":4,\"cache_read_input_tokens\":100}}}";
             string result="{\"type\":\"result\",\"timestamp\":\""+testTime+"\",\"uuid\":\"total\",\"usage\":{\"input_tokens\":100,\"output_tokens\":21}}";
+            TestGoogleRefresh();
             TestIncremental(today,sample,result);
             var file=new FileInfo(".dev/audit.jsonl");
             File.WriteAllLines(file.FullName,new[]{sample,sample.Replace("tokens\":7","tokens\":8"),sample,result,sample.Replace("assistant","user")});

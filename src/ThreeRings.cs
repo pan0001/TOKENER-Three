@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -9,6 +10,33 @@ using System.Windows.Shapes;
 
 namespace TOKENER
 {
+    // This is a physical working-set budget, not a managed heap limit.
+    // Set it once on this process only. Never purge pages on a timer.
+    internal static class ResidentBudget
+    {
+        const uint HardMax=4;
+        internal const int Bytes=88*1024*1024;
+
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll",SetLastError=true)]
+        static extern bool GetProcessWorkingSetSizeEx(IntPtr process,out UIntPtr min,out UIntPtr max,out uint flags);
+        [DllImport("kernel32.dll",SetLastError=true)]
+        static extern bool SetProcessWorkingSetSizeEx(IntPtr process,UIntPtr min,UIntPtr max,uint flags);
+
+        internal static bool Apply()
+        {
+            if(Environment.GetEnvironmentVariable("TOKENER_WORKING_SET")=="off")return false;
+            IntPtr self=GetCurrentProcess();
+            if(!GetProcessWorkingSetSizeEx(self,out var min,out var max,out var flags) ||
+                min.ToUInt64()>=Bytes)return false;
+            if((flags&HardMax)!=0 && max.ToUInt64()<=Bytes)return true;
+            // Preserve an existing minimum policy. If the host/job refuses a
+            // custom quota, keep running with its original defaults.
+            return SetProcessWorkingSetSizeEx(self,min,new UIntPtr(Bytes),(flags&3)|HardMax);
+        }
+    }
+
     // Each service slows down independently. A manual request, changed
     // reading, open panel, budget alert or focus session restores its cadence.
     internal sealed class PollActivity
@@ -46,7 +74,26 @@ namespace TOKENER
     internal sealed partial class Meter
     {
         ServiceReading google=new ServiceReading(), claude=new ServiceReading();
-        bool readingGoogle,readingClaude,manualClaude;
+        readonly GoogleRefresh googleRefresh=new GoogleRefresh();
+        bool readingGoogle,readingClaude,manualClaude,manualGoogle;
+        bool openingPanel;
+        bool DeferPanel => clock.IsEnabled && !openingPanel && !panel.IsVisible;
+        void RequestGoogle(DateTime now)
+        {
+            manualGoogle=true;
+            if(readingGoogle)return;
+            // Coalesce repeated clicks without losing a request in the cooldown.
+            nextGoogle=lastGoogle<=now && (now-lastGoogle).TotalSeconds<10 ?
+                lastGoogle.AddSeconds(10) : now;
+        }
+        void ScheduleGoogle(DateTime now,int seconds,bool reused)
+        {
+            // A real query already in progress satisfies a click. A hint
+            // check does not, so immediately schedule one forced online read.
+            manualGoogle=manualGoogle && reused;
+            googleNormal=now.AddSeconds(seconds==300?300:180);
+            nextGoogle=manualGoogle ? now : GoogleRefresh.Next(now,seconds,google);
+        }
         DateTime nextGoogle,nextClaude,lastGoogle;
         readonly PollActivity[] activity={new PollActivity(),new PollActivity(),new PollActivity()};
         DateTime googleNormal,claudeNormal;
@@ -130,7 +177,7 @@ namespace TOKENER
             FetchLocalTokens(true);
             var now=DateTime.UtcNow;
             foreach(var service in activity)service.Touch(now);
-            if((now-lastGoogle).TotalSeconds>=10) nextGoogle=now;
+            RequestGoogle(now);
             manualClaude=true;
             nextClaude=now;
             PollOthers(now);
@@ -141,9 +188,10 @@ namespace TOKENER
             if(now>=checkActivity || checkActivity>now.AddSeconds(2))
             {
                 checkActivity=now.AddSeconds(1);
-                if(!Quiet(1,now) && googleNormal!=default(DateTime) && googleNormal<nextGoogle)nextGoogle=googleNormal;
+                if(!manualGoogle && !Quiet(1,now) && googleNormal!=default(DateTime) && googleNormal<nextGoogle)nextGoogle=googleNormal;
                 if(!Quiet(2,now) && claudeNormal!=default(DateTime) && claudeNormal<nextClaude)nextClaude=claudeNormal;
             }
+            if(!readingGoogle && lastGoogle>now)RequestGoogle(now);
             if(now>=nextGoogle && !readingGoogle) FetchOther(true,now);
             if(now>=nextClaude && !readingClaude) FetchOther(false,now);
         }
@@ -155,7 +203,12 @@ namespace TOKENER
             if(!ag)manualClaude=false;
             bool automatic=!ag && prefs.Shows("ClaudeTray") && !prefs.Presenting && !placement.Fullscreen &&
                 !dialogOpen && (request || (!panel.IsVisible && !popup.IsVisible));
-            var reading=await Task.Run(()=>ag ? OtherQuotas.ReadGoogle() : OtherQuotas.ReadClaude(automatic,request));
+            bool force=ag && manualGoogle;
+            if(ag)manualGoogle=false;
+            bool observe=ag && prefs.Shows("Tokens") && !prefs.Presenting;
+            var reading=await Task.Run(()=>ag ?
+                googleRefresh.Check(now,force,observe,()=>GeminiUsage.ActivityStamp(),()=>OtherQuotas.ReadGoogle()) :
+                OtherQuotas.ReadClaude(automatic,request));
             if(badge.Dispatcher.HasShutdownStarted || badge.Dispatcher.HasShutdownFinished) return;
             now=DateTime.UtcNow;
             int service=ag?1:2;
@@ -165,9 +218,12 @@ namespace TOKENER
             if(ag)
             {
                 readingGoogle=false;
-                google=ResolveQuota(1,reading,DateTime.UtcNow);
-                googleNormal=now.AddSeconds(valid?180:300);
-                nextGoogle=PollActivity.Due(now,valid?seconds:300,google);
+                // Keep the original timestamp and cache marker. Never store
+                // a deferred check as a successful sync or trigger quota alerts.
+                google=reading.Reused?reading:ResolveQuota(1,reading,now);
+                if(reading.Reused)lastGoogle=reading.At;
+                bool healthy=valid || reading.Reused;
+                ScheduleGoogle(now,healthy?seconds:300,reading.Reused);
             }
             else
             {
@@ -235,7 +291,7 @@ namespace TOKENER
             zoom.ScaleX=zoom.ScaleY=Zoom;
             int group=6+(rings?diameter:0)+(side ? (rings ? 45 : 41) : 0);
             badge.Width=Math.Ceiling((6+3*group)*Zoom);
-            UpdateBadgePreviews();
+            if(!DeferPanel)UpdateBadgePreviews();
         }
 
         void RenderServices(QuotaWindow codex,bool local,bool show)
@@ -261,6 +317,7 @@ namespace TOKENER
                 }
             }
             LayoutRings();
+            if(DeferPanel)return;
             P<TextBlock>("PaletteName").Text=Visuals.PaletteName(prefs.Palette);
             P<TextBlock>("BarPreviewHint").Text=show ?
                 Ui.T("从左到右为 Codex、Gemini、Claude。双周期显示剩余较少的一项。","Left to right · Codex, Gemini, Claude. Lowest remaining limit per service.") :

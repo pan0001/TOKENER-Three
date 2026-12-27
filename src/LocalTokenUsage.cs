@@ -174,6 +174,36 @@ namespace TOKENER
             return Part("",32)+"|"+Part("-wal",32)+"|"+Part("-shm",48)+"|"+Part("-journal",8);
         }
 
+        // A stable in-memory activity hint for scheduled Google quota polls.
+        // Read only file metadata and the same short SQLite headers used by the
+        // token index. No transcript queries, account secrets or disk index.
+        internal static string ActivityStamp(string home=null)
+        {
+            string root=home ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".gemini");
+            var parts=new List<string>();
+            foreach(string kind in new[]{"antigravity","antigravity-cli"})
+            {
+                var dir=new DirectoryInfo(Path.Combine(root,kind,"conversations"));
+                FileAttributes attributes;
+                try { attributes=File.GetAttributes(dir.FullName); }
+                catch(DirectoryNotFoundException) { continue; }
+                catch(FileNotFoundException) { continue; }
+                if((attributes & FileAttributes.ReparsePoint)!=0 || !TokenSeries.Safe(dir))return null;
+                // A readable, empty conversations directory is a valid hint.
+                parts.Add(kind);
+                foreach(var file in dir.EnumerateFiles("*.db"))
+                {
+                    if(!Guid.TryParse(Path.GetFileNameWithoutExtension(file.Name),out var id))continue;
+                    if(!TokenSeries.Safe(file))return null;
+                    parts.Add(kind+":"+id+":"+Stamp(file.FullName));
+                }
+            }
+            if(parts.Count==0)return null;
+            parts.Sort(StringComparer.Ordinal);
+            using(var hash=System.Security.Cryptography.SHA256.Create())
+                return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(string.Join("\n",parts))));
+        }
+
         internal static TokenSeries Read(DateTime today,string home=null,TokenSeries previous=null)
         {
             var result=new TokenSeries(today);

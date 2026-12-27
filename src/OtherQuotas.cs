@@ -22,7 +22,7 @@ namespace TOKENER
     {
         internal QuotaWindow Five, Week;
         internal DateTime At;
-        internal bool FromPanel, FromTray, Snapshot;
+        internal bool FromPanel, FromTray, Snapshot, Reused;
         internal string Owner;
         internal ClaudePoint[] History=Array.Empty<ClaudePoint>();
         internal ReadingState State;
@@ -41,6 +41,49 @@ namespace TOKENER
                 case ReadingState.Failed: return claude ? Ui.T("暂时无法读取","Read failed") : Ui.T("检查网络或登录","Check connection or sign-in");
                 default: return Ui.T("等待额度刷新","Awaiting refresh");
             }
+        }
+    }
+
+    // Never treat a local hint as proof of a new quota. A match can only
+    // defer a scheduled CLI call until the last online sample is 15 min old.
+    internal sealed class GoogleRefresh
+    {
+        internal const int MaxAge=900;
+        string stamp;
+        ServiceReading confirmed;
+
+        internal ServiceReading Check(DateTime now,bool manual,bool observe,
+            Func<string> fingerprint,Func<ServiceReading> query)
+        {
+            string current=null;
+            if(observe)
+            {
+                try { current=fingerprint(); }
+                catch(Exception) { /* No hint: fall back to an official query. */ }
+            }
+            bool Valid(QuotaWindow q)=>q?.ResetUtc==null || q.ResetUtc>now;
+            if(!manual && current!=null && stamp==current && confirmed!=null &&
+                confirmed.At<=now && (now-confirmed.At).TotalSeconds<MaxAge &&
+                Valid(confirmed.Five) && Valid(confirmed.Week))
+                return new ServiceReading { State=ReadingState.Cached,At=confirmed.At,
+                    Five=confirmed.Five,Week=confirmed.Week,Reused=true };
+
+            stamp=null;
+            confirmed=null;
+            var live=query();
+            if(live.State==ReadingState.Ok && current!=null && (live.Five!=null || live.Week!=null))
+            {
+                stamp=current;
+                confirmed=live;
+            }
+            return live;
+        }
+
+        internal static DateTime Next(DateTime now,int seconds,ServiceReading row)
+        {
+            var next=PollActivity.Due(now,seconds,row);
+            var deadline=row.At.AddSeconds(MaxAge);
+            return row.Reused && deadline<next ? deadline : next;
         }
     }
 
