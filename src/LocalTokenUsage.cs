@@ -58,7 +58,9 @@ namespace TOKENER
         [DllImport(Library,CallingConvention=CallingConvention.Cdecl)]
         static extern IntPtr sqlite3_column_blob(IntPtr stmt,int col);
         static byte[] Utf(string value)=>Encoding.UTF8.GetBytes(value+"\0");
-        static IEnumerable<byte[]> Rows(IntPtr db,string sql)
+        // SQLite owns each blob until sqlite3_step advances the statement.
+        // Consume its bounded view here and copy only the small IDs we retain.
+        static IEnumerable<Wire> Rows(IntPtr db,string sql)
         {
             IntPtr stmt;
             if(sqlite3_prepare_v2(db,Utf(sql),-1,out stmt,IntPtr.Zero)!=0) throw new InvalidDataException();
@@ -71,9 +73,7 @@ namespace TOKENER
                     int size=sqlite3_column_bytes(stmt,0);
                     if(address==IntPtr.Zero || size==0) continue;
                     if(size<0 || size>4*1024*1024) throw new InvalidDataException();
-                    byte[] bytes=new byte[size];
-                    Marshal.Copy(address,bytes,0,size);
-                    yield return bytes;
+                    yield return new Wire(address,0,size);
                 }
                 if(rc!=101) throw new IOException("SQLite read failed.");
             }
@@ -84,16 +84,15 @@ namespace TOKENER
         // fields, with length checks for partial writes or a different schema.
         struct Wire
         {
-            readonly byte[] buffer;
+            readonly IntPtr buffer;
             readonly int start,stop;
-            internal Wire(byte[] bytes):this(bytes,0,bytes.Length){}
-            Wire(byte[] bytes,int p,int len){buffer=bytes;start=p;stop=p+len;}
+            internal Wire(IntPtr bytes,int p,int len){buffer=bytes;start=p;stop=p+len;}
             ulong Var(ref int i)
             {
                 ulong n=0;
                 for(int shift=0;shift<=63 && i<stop;shift+=7)
                 {
-                    byte b=buffer[i++];
+                    byte b=Marshal.ReadByte(buffer,i++);
                     if(shift==63 && b>1) break;
                     n|=(ulong)(b&127)<<shift;
                     if(b<128)return n;
@@ -127,8 +126,16 @@ namespace TOKENER
             }
             internal long Number(int n){Find(n,0,out _,out long v);return v;}
             internal Wire Part(int n){Find(n,2,out Wire part,out _);return part;}
-            internal string Name => stop==start || stop-start>160 ? "" : Encoding.UTF8.GetString(buffer,start,stop-start);
-            internal string Id => stop==start || stop-start>160 ? "" : Convert.ToBase64String(buffer,start,stop-start);
+            byte[] Copy()
+            {
+                int length=stop-start;
+                if(length<=0 || length>160)return Array.Empty<byte>();
+                var value=new byte[length];
+                Marshal.Copy(IntPtr.Add(buffer,start),value,0,length);
+                return value;
+            }
+            internal string Name => Encoding.UTF8.GetString(Copy());
+            internal string Id => Convert.ToBase64String(Copy());
         }
         internal sealed class Generation
         {
@@ -197,9 +204,8 @@ namespace TOKENER
                         if(sqlite3_open_v2(Utf(file.FullName),out db,1,IntPtr.Zero)!=0) throw new IOException();
                         Rows(db,"BEGIN").Count();
                         var stamps=new Dictionary<string,DateTime>();
-                        foreach(var row in Rows(db,"SELECT metadata FROM steps WHERE metadata IS NOT NULL"))
+                        foreach(var step in Rows(db,"SELECT metadata FROM steps WHERE metadata IS NOT NULL"))
                         {
-                            var step=new Wire(row);
                             string id=step.Part(9).Part(7).Id;
                             if(id.Length==0)continue;
                             long time=step.Part(1).Number(1);
@@ -208,7 +214,7 @@ namespace TOKENER
                         }
                         foreach(var row in Rows(db,"SELECT data FROM gen_metadata WHERE data IS NOT NULL"))
                         {
-                            Wire gen=new Wire(row).Part(1);
+                            Wire gen=row.Part(1);
                             if(!gen.Part(19).Name.StartsWith("gemini-",StringComparison.OrdinalIgnoreCase))continue;
                             Wire stats=gen.Part(4);
                             string id=stats.Part(7).Id;

@@ -369,6 +369,24 @@ internal static class ThreeTests
             var shifted=ClaudeTokenUsage.ReadFiles(today.AddDays(1),files,null,next);
             Check(shifted.Days.Last()==null && shifted.Days[TokenSeries.Length-2]==121,"midnight roll");
 
+            // Force a field to straddle a 64 KiB boundary, then append a
+            // normal line. Bounded reads must leave the next row intact.
+            int marker=sample.IndexOf("\"usage\"",StringComparison.Ordinal);
+            string boundary=new string(' ',65536-marker-3)+sample;
+            File.WriteAllText(a.FullName,boundary+"\n"+sample.Replace("sample","after")+"\n");
+            var large=ClaudeTokenUsage.ReadFiles(today,new[]{a});
+            Check(large.Records==2 && large.Days.Last()==242 && large.Issues==0,"split usage and next row");
+            string huge=sample.Replace("sample","long").Replace("not counted",new string('x',240000));
+            File.AppendAllText(a.FullName,huge.Substring(0,huge.Length-5));
+            var tail=ClaudeTokenUsage.ReadFiles(today,new[]{a},null,large);
+            Check(tail.Records==2 && tail.Issues==0,"large partial tail");
+            File.AppendAllText(a.FullName,huge.Substring(huge.Length-5)+"\r\n");
+            tail=ClaudeTokenUsage.ReadFiles(today,new[]{a},null,tail);
+            Check(tail.Records==3 && tail.Days.Last()==363 && tail.Issues==0,"large streamed completion");
+            File.AppendAllText(a.FullName,new string(' ',8*1024*1024+1)+sample+"\n");
+            var over=ClaudeTokenUsage.ReadFiles(today,new[]{a},null,tail);
+            Check(over.Issues==1 && over.Records==3,"oversized usage rejected");
+
             string path=Path.Combine(dir,Guid.NewGuid()+".db");
             int rc=sqlite3_open_v2(System.Text.Encoding.UTF8.GetBytes(path+"\0"),out db,6,IntPtr.Zero);
             Check(rc==0,"open test database");
@@ -399,6 +417,11 @@ internal static class ThreeTests
             var full=GeminiUsage.Read(today,root,empty);
             Check(full!=empty && full.Issues==0 && full.Days.Last()==20 && full.Records==1,"pending WAL commit detected");
             Check(GeminiUsage.Read(today,root,full)==full,"reuse populated database");
+            // A truncated protobuf or oversized key must not read beyond a
+            // SQLite blob, reuse a previous address or lose other valid rows.
+            Sql("INSERT INTO gen_metadata VALUES(X'0AFF07');");
+            var damaged=GeminiUsage.Read(today,root,full);
+            Check(damaged.Issues>0,"malformed SQLite row");
             Sql("DELETE FROM gen_metadata;PRAGMA wal_checkpoint(TRUNCATE);");
             var cleared=GeminiUsage.Read(today,root,full);
             Check(cleared!=full && cleared.Records==0 && cleared.Issues==0,"checkpoint and deletion");
@@ -536,5 +559,11 @@ internal static class ThreeTests
             return 0;
         }
         catch(Exception e){Console.Error.WriteLine(e);return 1;}
+        finally
+        {
+            // Finish WPF cleanup on this STA instead of during CLR teardown.
+            var dispatcher=Application.Current?.Dispatcher;
+            if(dispatcher!=null && !dispatcher.HasShutdownStarted)dispatcher.InvokeShutdown();
+        }
     }
 }

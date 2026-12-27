@@ -84,16 +84,40 @@ namespace TOKENER
             return false;
         }
 
-        static Sample Project(MemoryStream line,DataContractJsonSerializer json,bool audit,bool requireDesktop)
+        // A long line is streamed only when it contains accounting fields.
+        // The reader cannot consume bytes belonging to the next JSONL entry.
+        sealed class RowStream : Stream
         {
-            // Work directly on the UTF-8 line, avoiding a second full-size copy
-            // when deserializing a large message. Ignore unrelated JSONL rows.
-            var bytes=line.GetBuffer();
-            int n=(int)line.Length;
-            if(!Has(bytes,0,n,"\"usage\"") || (!Has(bytes,0,n,"\"assistant\"") && !(audit && Has(bytes,0,n,"\"result\""))))return null;
-            int offset=n>=3 && bytes[0]==239 && bytes[1]==187 && bytes[2]==191?3:0;
-            Entry item;
-            using(var input=new MemoryStream(bytes,offset,n-offset,false))item=json.ReadObject(input) as Entry;
+            readonly FileStream source;
+            readonly long length;
+            long position;
+            internal RowStream(FileStream source,long start,long length)
+            {
+                this.source=source;
+                this.length=length;
+                source.Position=start;
+            }
+            public override int Read(byte[] buffer,int offset,int count)
+            {
+                int n=source.Read(buffer,offset,(int)Math.Min(count,length-position));
+                if(n==0 && position<length && count>0)throw new EndOfStreamException();
+                position+=n;
+                return n;
+            }
+            public override long Length=>length;
+            public override long Position {get=>position;set=>throw new NotSupportedException();}
+            public override bool CanRead=>true;
+            public override bool CanSeek=>false;
+            public override bool CanWrite=>false;
+            public override void Flush(){}
+            public override long Seek(long offset,SeekOrigin origin)=>throw new NotSupportedException();
+            public override void SetLength(long value)=>throw new NotSupportedException();
+            public override void Write(byte[] buffer,int offset,int count)=>throw new NotSupportedException();
+        }
+
+        static Sample Project(Stream input,DataContractJsonSerializer json,bool audit,bool requireDesktop)
+        {
+            var item=json.ReadObject(input) as Entry;
             if(item==null || (item.Type!="assistant" && (!audit || item.Type!="result")))return null;
             // Desktop and the independently launched CLI share the projects
             // directory. An unmarked or CLI message does not prove Desktop usage.
@@ -145,7 +169,7 @@ namespace TOKENER
         }
 
         static LogIndex Scan(FileInfo file,bool desktop,LogIndex prior,DataContractJsonSerializer json,
-            byte[] chunk,MemoryStream line,ref int issues)
+            byte[] chunk,byte[] line,ref int issues)
         {
             bool audit=file.Name=="audit.jsonl";
             using(var input=new FileStream(file.FullName,FileMode.Open,FileAccess.Read,
@@ -162,30 +186,54 @@ namespace TOKENER
                     log.Rows=new Dictionary<string,Sample>(prior.Rows,StringComparer.Ordinal);
                 }
                 input.Position=log.Offset;
-                line.SetLength(0);
                 const int limit=8*1024*1024;
-                bool overflow=false,hasType=false,hasUsage=false;
-                // Preserve the original 8 MiB limit. Large tool output and
-                // uploads without accounting fields are not parser errors.
+                int length=0,carry=0;
+                byte last=0;
+                bool hasType=false,hasUsage=false;
                 var join=new byte[22];
-                int carry=0;
-                void CheckLarge(byte[] bytes,int from,int count)
+                void Check(byte[] bytes,int from,int end)
                 {
-                    void Check(byte[] part,int start,int end)
-                    {
-                        hasType=hasType || Has(part,start,end,"\"assistant\"") ||
-                            (audit && Has(part,start,end,"\"result\""));
-                        hasUsage=hasUsage || Has(part,start,end,"\"usage\"");
-                    }
+                    hasUsage=hasUsage || Has(bytes,from,end,"\"usage\"");
+                    hasType=hasType || Has(bytes,from,end,"\"assistant\"") ||
+                        (audit && Has(bytes,from,end,"\"result\""));
+                }
+                void Append(int from,int count)
+                {
+                    if(count==0)return;
+                    // DataContractJsonSerializer can accept EOF mid-number.
+                    // A pending JSON object must at least end in a closing brace.
+                    for(int j=from+count-1;j>=from;j--)
+                        if(chunk[j]>32){last=chunk[j];break;}
+                    if(length<line.Length)
+                        Buffer.BlockCopy(chunk,from,line,length,Math.Min(count,line.Length-length));
+                    // Keep a small overlap to recognize fields split across reads.
                     if(carry!=0)
                     {
                         int take=Math.Min(count,11);
-                        Buffer.BlockCopy(bytes,from,join,carry,take);
+                        Buffer.BlockCopy(chunk,from,join,carry,take);
                         Check(join,0,carry+take);
                     }
-                    Check(bytes,from,from+count);
+                    Check(chunk,from,from+count);
                     carry=Math.Min(count,11);
-                    Buffer.BlockCopy(bytes,from+count-carry,join,0,carry);
+                    Buffer.BlockCopy(chunk,from+count-carry,join,0,carry);
+                    length=Math.Min(limit+1,length+count);
+                }
+                Sample Decode()
+                {
+                    if(!hasUsage || !hasType)return null;
+                    if(length>limit)throw new InvalidDataException();
+                    int skip=length>=3 && line[0]==239 && line[1]==187 && line[2]==191?3:0;
+                    if(length<=line.Length)
+                        using(var row=new MemoryStream(line,skip,length-skip,false))
+                            return Project(row,json,audit,desktop);
+
+                    long resume=input.Position;
+                    try
+                    {
+                        using(var row=new RowStream(input,log.Offset+skip,length-skip))
+                            return Project(row,json,audit,desktop);
+                    }
+                    finally {input.Position=resume;}
                 }
                 int before=issues;
                 while(input.Position<size)
@@ -196,33 +244,43 @@ namespace TOKENER
                     {
                         int nl=Array.IndexOf(chunk,(byte)10,p,n-p);
                         int len=(nl<0?n:nl)-p;
-                        if(!overflow && line.Length+len>limit)
+                        // Most JSONL records fit inside one chunk. Check for
+                        // usage first, then decode directly from that chunk.
+                        if(length==0 && nl>=0)
                         {
-                            overflow=true;
-                            CheckLarge(line.GetBuffer(),0,(int)line.Length);
+                            if(Has(chunk,p,nl,"\"usage\"") && (Has(chunk,p,nl,"\"assistant\"") ||
+                                (audit && Has(chunk,p,nl,"\"result\""))))
+                            {
+                                int begin=len>=3 && chunk[p]==239 && chunk[p+1]==187 && chunk[p+2]==191?p+3:p;
+                                try
+                                {
+                                    using(var row=new MemoryStream(chunk,begin,nl-begin,false))
+                                        log.Put(Project(row,json,audit,desktop));
+                                }
+                                catch(Exception){issues++;}
+                            }
+                            p=nl+1;
+                            log.Offset=input.Position-n+p;
+                            continue;
                         }
-                        if(overflow)CheckLarge(chunk,p,len);
-                        else line.Write(chunk,p,len);
+                        Append(p,len);
                         if(nl<0)break;
-                        if(overflow){if(hasType && hasUsage)issues++;}
-                        else try {log.Put(Project(line,json,audit,desktop));}
+                        try {log.Put(Decode());}
                         catch(Exception){issues++;}
                         p=nl+1;
                         log.Offset=input.Position-n+p;
-                        line.SetLength(0);
-                        carry=0;
-                        overflow=hasType=hasUsage=false;
+                        carry=length=0;
+                        last=0;
+                        hasType=hasUsage=false;
                     }
                 }
-                // A writer may stop in the middle of a JSON object or UTF-8
-                // character. Count a valid final row provisionally, then replay
-                // from its first byte when more data arrives.
-                if(overflow){if(hasType && hasUsage)issues++;}
-                else if(line.Length!=0)
+                // Do not commit an unterminated tail. Re-read it on append.
+                if(length!=0 && last=='}')
                 {
-                    try {log.Tail=Project(line,json,audit,desktop);}
-                    catch(System.Runtime.Serialization.SerializationException){/* incomplete tail */}
+                    try {log.Tail=Decode();}
+                    catch(SerializationException){/* incomplete tail */}
                     catch(System.Xml.XmlException){/* incomplete tail */}
+                    catch(InvalidDataException){issues++;}
                 }
                 log.Invalid=before!=issues;
                 log.Boundary=Boundary(input,log.Offset);
@@ -238,8 +296,7 @@ namespace TOKENER
             var old=previous?.ClaudeFiles;
             bool unchanged=old!=null && previous.End==today.Date && previous.Issues==0;
             var json=new DataContractJsonSerializer(typeof(Entry));
-            byte[] chunk=null;
-            using(var line=new MemoryStream())
+            byte[] chunk=null,line=null;
             foreach(var file in files)
             try
             {
@@ -258,7 +315,7 @@ namespace TOKENER
                     continue;
                 }
                 unchanged=false;
-                if(chunk==null)chunk=new byte[65536];
+                if(chunk==null){chunk=new byte[65536];line=new byte[65536];}
                 logs[key]=Scan(file,desktop,prior,json,chunk,line,ref data.Issues);
             }
             catch(Exception){data.Issues++;}
