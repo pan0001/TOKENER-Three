@@ -21,13 +21,13 @@ namespace TOKENER
         static DateTime retryAfter;
         internal static bool NeedsRefresh(ServiceReading history,DateTime now,bool manual)
         {
-            return history.Current==null || now-history.At>=TimeSpan.FromMinutes(manual?5:20);
+            return !history.Complete || now-history.At>=TimeSpan.FromMinutes(manual?5:20);
         }
 
         // The right-click notification also asks Claude to refresh its own cache.
         // The menu can be suppressed by Windows or still contain a previous sample.
         // Prefer the fresh file even when the menu was never put on screen.
-        internal static ServiceReading Refresh(ServiceReading prior,bool manual)
+        internal static ServiceReading Refresh(ServiceReading prior,bool manual,string version)
         {
             var now=DateTime.UtcNow;
             if(!NeedsRefresh(prior,now,manual) || (!manual && now<retryAfter) || !Available(manual))
@@ -42,21 +42,38 @@ namespace TOKENER
             retryAfter=now.AddMinutes(10);
             for(int i=0;i<10;i++)
             {
-                var sample=OtherQuotas.ReadHistory();
+                Thread.Sleep(400);
+                var sample=OtherQuotas.ReadHistory(out var next,i==9 ? null : version);
+                if(sample==null)continue;
+                version=next;
                 if(sample.At>prior.At)
                 {
                     if(sample.Current!=null)Status="Updated";
+                    if(!Paused && prior.Owner!=null && sample.Owner==prior.Owner)
+                        return PreferComplete(sample,menu);
                     return sample;
                 }
-                Thread.Sleep(400);
             }
             if(menu!=null && menu.Current!=null && !Paused)
             {
+                if(!prior.Complete && prior.Current!=null)return PreferComplete(prior,menu);
                 menu.History=prior.History;
                 return menu;
             }
             return prior;
         }
+        // Never splice percentages from different samples. A complete tray
+        // reading can supersede a partial file only when the overlap agrees.
+        internal static ServiceReading PreferComplete(ServiceReading sample,ServiceReading menu)
+        {
+            if(sample.Complete || sample.Current==null || menu?.Complete!=true)return sample;
+            if(sample.ActiveFive!=null && sample.Five.UsedPercent!=menu.Five.UsedPercent)return sample;
+            if(sample.ActiveWeek!=null && sample.Week.UsedPercent!=menu.Week.UsedPercent)return sample;
+            menu.Owner=sample.Owner;
+            menu.History=sample.History;
+            return menu;
+        }
+
         // Electron shell/browser/ui/win/notify_icon_host.cc handles the
         // status icon's right-click. Validate both owner and GUID-less icon
         // with the shell before notifying it. Do not send global input.

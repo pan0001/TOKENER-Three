@@ -138,16 +138,18 @@ namespace TOKENER
         internal sealed class LogIndex
         {
             internal long Length,Offset,Written,Created;
-            internal bool DesktopOnly,HasMessages,Invalid;
+            internal bool DesktopOnly,HasMessages,TailMessage,Invalid;
             internal string Boundary;
             internal Dictionary<string,Sample> Rows=new Dictionary<string,Sample>(StringComparer.Ordinal);
             internal Sample Tail;
-            internal void Put(Sample row)
+            internal void Put(Sample row,TokenSeries series)
             {
                 if(row==null)return;
                 bool summary=row.Key.StartsWith("r:",StringComparison.Ordinal);
+                // Even an older assistant row disqualifies whole-session summaries.
                 if(summary && HasMessages)return;
                 if(!summary && !HasMessages){Rows.Clear();HasMessages=true;}
+                if(!series.Includes(row.Date))return;
                 if(summary || !Rows.TryGetValue(row.Key,out var old) || row.Output>=old.Output)
                     Rows[row.Key]=row;
             }
@@ -169,7 +171,7 @@ namespace TOKENER
         }
 
         static LogIndex Scan(FileInfo file,bool desktop,LogIndex prior,DataContractJsonSerializer json,
-            byte[] chunk,byte[] line,ref int issues)
+            byte[] chunk,byte[] line,TokenSeries series)
         {
             bool audit=file.Name=="audit.jsonl";
             using(var input=new FileStream(file.FullName,FileMode.Open,FileAccess.Read,
@@ -235,7 +237,7 @@ namespace TOKENER
                     }
                     finally {input.Position=resume;}
                 }
-                int before=issues;
+                int before=series.Issues;
                 while(input.Position<size)
                 {
                     int n=input.Read(chunk,0,(int)Math.Min(size-input.Position,chunk.Length));
@@ -255,9 +257,9 @@ namespace TOKENER
                                 try
                                 {
                                     using(var row=new MemoryStream(chunk,begin,nl-begin,false))
-                                        log.Put(Project(row,json,audit,desktop));
+                                        log.Put(Project(row,json,audit,desktop),series);
                                 }
-                                catch(Exception){issues++;}
+                                catch(Exception){series.Issues++;}
                             }
                             p=nl+1;
                             log.Offset=input.Position-n+p;
@@ -265,8 +267,8 @@ namespace TOKENER
                         }
                         Append(p,len);
                         if(nl<0)break;
-                        try {log.Put(Decode());}
-                        catch(Exception){issues++;}
+                        try {log.Put(Decode(),series);}
+                        catch(Exception){series.Issues++;}
                         p=nl+1;
                         log.Offset=input.Position-n+p;
                         carry=length=0;
@@ -277,12 +279,18 @@ namespace TOKENER
                 // Do not commit an unterminated tail. Re-read it on append.
                 if(length!=0 && last=='}')
                 {
-                    try {log.Tail=Decode();}
+                    try
+                    {
+                        var tail=Decode();
+                        // Tail precedence is provisional until its newline arrives.
+                        log.TailMessage=tail?.Key.StartsWith("m:",StringComparison.Ordinal)==true;
+                        if(tail!=null && series.Includes(tail.Date))log.Tail=tail;
+                    }
                     catch(SerializationException){/* incomplete tail */}
                     catch(System.Xml.XmlException){/* incomplete tail */}
-                    catch(InvalidDataException){issues++;}
+                    catch(InvalidDataException){series.Issues++;}
                 }
-                log.Invalid=before!=issues;
+                log.Invalid=before!=series.Issues;
                 log.Boundary=Boundary(input,log.Offset);
                 return log;
             }
@@ -293,8 +301,9 @@ namespace TOKENER
         {
             var data=new TokenSeries(today);
             var logs=data.ClaudeFiles=new Dictionary<string,LogIndex>(StringComparer.OrdinalIgnoreCase);
-            var old=previous?.ClaudeFiles;
-            bool unchanged=old!=null && previous.End==today.Date && previous.Issues==0;
+            // An append offset only covers the date window it was indexed for.
+            var old=previous?.End==data.End ? previous.ClaudeFiles : null;
+            bool unchanged=old!=null && previous.Issues==0;
             var json=new DataContractJsonSerializer(typeof(Entry));
             byte[] chunk=null,line=null;
             foreach(var file in files)
@@ -302,7 +311,7 @@ namespace TOKENER
             {
                 file.Refresh();
                 string key=file.FullName;
-                if(!TokenSeries.Safe(file) || file.LastWriteTime.Date<today.AddDays(1-TokenSeries.Length) ||
+                if(!TokenSeries.Safe(file) || file.LastWriteTime.Date<data.Start ||
                     logs.ContainsKey(key))continue;
                 bool desktop=projects?.Contains(key)==true;
                 LogIndex prior=null;
@@ -316,7 +325,7 @@ namespace TOKENER
                 }
                 unchanged=false;
                 if(chunk==null){chunk=new byte[65536];line=new byte[65536];}
-                logs[key]=Scan(file,desktop,prior,json,chunk,line,ref data.Issues);
+                logs[key]=Scan(file,desktop,prior,json,chunk,line,data);
             }
             catch(Exception){data.Issues++;}
             if(unchanged && data.Issues==0 && old.Count==logs.Count)return previous;
@@ -329,9 +338,8 @@ namespace TOKENER
             }
             foreach(var log in logs.Values)
             {
-                bool tailMessage=log.Tail?.Key.StartsWith("m:",StringComparison.Ordinal)==true;
-                if(log.HasMessages || !tailMessage)foreach(var row in log.Rows.Values)Add(row);
-                if(log.Tail!=null && (tailMessage || !log.HasMessages))Add(log.Tail);
+                if(log.HasMessages || !log.TailMessage)foreach(var row in log.Rows.Values)Add(row);
+                if(log.Tail!=null && (log.TailMessage || !log.HasMessages))Add(log.Tail);
             }
             foreach(var row in seen.Values)data.Add(row.Date,row.Input,row.Output,row.Cache);
             return data;

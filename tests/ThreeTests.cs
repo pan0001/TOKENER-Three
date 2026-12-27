@@ -127,6 +127,11 @@ namespace TOKENER
             updated.Add(today,23,7,3);
             ApplyLocalDays(1,updated);
             assert(!cachedDays[1] && BudgetFor(1).Today==33,"token sync recovers");
+            var partial=new TokenSeries(today){Issues=1};
+            partial.Add(today,47,7,3);
+            ApplyLocalDays(1,partial);
+            assert(!cachedDays[1] && localSeries[1].Days.Last()==57 && BudgetFor(1).Today==null &&
+                reload[1].Tokens.Days.Last()==33,"partial scan updates the chart without replacing full totals");
             ApplyLocalDays(1,new TokenSeries(today){Issues=1});
             assert(cachedDays[1] && localSeries[1].Days.Last()==33 && BudgetFor(1).Today==null,"no data loss on local read error");
             assert(ResolveQuota(2,new ServiceReading{State=ReadingState.Empty,Owner=QuotaReader.OwnerTag("test-org")},now).State==ReadingState.Cached,"empty sample in same desktop organization");
@@ -254,6 +259,63 @@ namespace TOKENER
             }
             if(prefix==".dev/demo")
             {
+                var geminiWeek=B<Canvas>("GoogleRing");
+                var geminiFive=B<Canvas>("GoogleFiveRing");
+                var claudeWeek=B<System.Windows.Shapes.Path>("Inner");
+                var claudeFive=B<System.Windows.Shapes.Path>("ClaudeFive");
+                var fiveTrack=B<System.Windows.Shapes.Ellipse>("ClaudeFiveTrack");
+                double Fraction(Canvas arc)=>((Tuple<double,double,bool,Brush>)arc.Tag).Item1;
+                if(Math.Abs(Fraction(geminiFive)-.84)>.001 || Math.Abs(Fraction(geminiWeek)-.62)>.001 ||
+                    geminiFive.Children.Count!=8 || geminiWeek.Children.Count!=8 ||
+                    claudeFive.Data==null || claudeWeek.Data==null || fiveTrack.Width>=B<System.Windows.Shapes.Ellipse>("InnerTrack").Width ||
+                    !readingTip.Rows.Any(r=>r.Label.Contains("Gemini") && r.Label.Contains("内环") && r.Value=="84%") ||
+                    !readingTip.Rows.Any(r=>r.Label.Contains("Claude") && r.Label.Contains("外环") && r.Value=="39%"))
+                    throw new Exception("weekly outside and five hours inside");
+                if(!System.Windows.Automation.AutomationProperties.GetName(surface).Contains("75%"))
+                    throw new Exception("accessible five-hour reading");
+                var geometry=geminiWeek.Children[0];
+                Render();
+                if(geminiWeek.Children[0]!=geometry)throw new Exception("reuse unchanged Google arc");
+                google=new ServiceReading{State=ReadingState.Ok,At=a.At,Week=a.Week};
+                claude=new ServiceReading{State=ReadingState.Ok,At=d.At,Five=d.Five};
+                Render();
+                if(Fraction(geminiFive)!=-1 || Fraction(geminiWeek)<=0 || fiveTrack.StrokeDashArray!=null ||
+                    B<System.Windows.Shapes.Ellipse>("InnerTrack").StrokeDashArray==null)
+                    throw new Exception("independent missing periods");
+                Image(badgeFace,badge.Width,40,4,prefix+"-partial.png",true);
+                google=a;claude=d;
+                prefs.Antigravity.Mode=2;
+                prefs.Claude.Mode=1;
+                Render();
+                if(geminiFive.Visibility==Visibility.Visible || claudeFive.Visibility==Visibility.Visible ||
+                    fiveTrack.Visibility==Visibility.Visible || B<TextBlock>("Value3").Text!="75%" ||
+                    B<TextBlock>("Value2").Text!="62%")throw new Exception("explicit single rings");
+                prefs.Claude.Mode=prefs.Antigravity.Mode=0;
+                var expired=new QuotaWindow{Minutes=300,UsedPercent=0,ResetUtc=DateTime.UtcNow.AddHours(1)};
+                claude=new ServiceReading{State=ReadingState.Ok,At=d.At,Five=expired,Week=d.Week};
+                google=new ServiceReading{State=ReadingState.Ok,At=a.At,Five=expired,Week=a.Week};
+                prefs.Weight=2;
+                prefs.Counterclockwise=true;
+                Render();
+                FitRings(140);
+                Image(badgeFace,badge.Width,40,4,prefix+"-heavy.png",true);
+                if(Fraction(geminiFive)!=1 || claudeFive.Data==null || B<Viewbox>("LabelBox2").Width>=20)
+                    throw new Exception("full compact readings");
+                expired.ResetUtc=DateTime.UtcNow.AddSeconds(-1);
+                ExpireSaved(DateTime.UtcNow.AddHours(2));
+                if(fiveTrack.StrokeDashArray==null || claudeFive.Data!=null || Fraction(geminiFive)!=-1 ||
+                    claudeWeek.Data==null || Fraction(geminiWeek)<=0)throw new Exception("clear expired arc before poll finishes");
+                expired.ResetUtc=null;
+                expired.UsedPercent=100;
+                prefs.Weight=0;
+                Render();
+                if(fiveTrack.StrokeDashArray!=null || Fraction(geminiFive)!=0 || B<TextBlock>("Value3").Text!="0%")
+                    throw new Exception("depleted is distinct from missing");
+                prefs.Weight=1;
+                prefs.Counterclockwise=false;
+                FitRings(500);
+                google=a;claude=d;
+                Render();
                 prefs.Hidden.Add("Tokens");
                 CheckProvider(1,a);
                 prefs.Hidden.Remove("Tokens");
@@ -338,7 +400,8 @@ namespace TOKENER
                 SelectSource(0);
             }
             if(B<TextBlock>("Value2").Text!=Compact(a.Current) || B<TextBlock>("Value3").Text!=Compact(d.Current)+(d.Snapshot?"*":"") ||
-                B<Canvas>("GoogleRing").Children.Count!=(a.Current!=null && a.Current.UsedPercent<100?8:4))
+                B<Canvas>("GoogleRing").Children.Count!=(a.ActiveWeek?.UsedPercent<100?8:4) ||
+                B<Canvas>("GoogleFiveRing").Children.Count!=(a.ActiveFive?.UsedPercent<100?8:4))
                 throw new Exception("rendered values");
             if(B<TextBlock>("Value3").Text=="—" && B<System.Windows.Shapes.Ellipse>("InnerTrack").StrokeDashArray==null)
                 throw new Exception("missing data style");
@@ -368,6 +431,7 @@ internal static class ThreeTests
         {
             launches++;
             return new ServiceReading{At=tick,State=ReadingState.Ok,
+                Week=new QuotaWindow{Minutes=10080,UsedPercent=44,ResetUtc=start.AddDays(1)},
                 Five=new QuotaWindow{Minutes=300,UsedPercent=17,ResetUtc=reset}};
         }
         ServiceReading Poll(int minutes,bool force=false)
@@ -404,6 +468,9 @@ internal static class ThreeTests
         Poll(25);
         policy.Check(tick,true,true,()=>stamp,()=>new ServiceReading{State=ReadingState.Failed});
         Check(!Poll(26).Reused && launches==12,"Google failures invalidate reuse");
+        policy.Check(tick,true,true,()=>stamp,()=>new ServiceReading{At=tick,State=ReadingState.Ok,
+            Week=new QuotaWindow{Minutes=10080,UsedPercent=40}});
+        Check(!Poll(29).Reused && launches==13,"retry missing Google five-hour limit");
     }
 
     static void TestIncremental(DateTime today,string sample,string result)
@@ -464,6 +531,20 @@ internal static class ThreeTests
             File.AppendAllText(a.FullName,new string(' ',8*1024*1024+1)+sample+"\n");
             var over=ClaudeTokenUsage.ReadFiles(today,new[]{a},null,tail);
             Check(over.Issues==1 && over.Records==3,"oversized usage rejected");
+            string Dated(int shift)=>"{\"type\":\"assistant\",\"timestamp\":\""+
+                new DateTimeOffset(today.AddDays(shift).AddHours(12)).ToString("o")+
+                "\",\"message\":{\"id\":\"day"+shift+"\",\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}}";
+            File.WriteAllText(a.FullName,result+"\n"+Dated(-62));
+            var oldTail=ClaudeTokenUsage.ReadFiles(today,new[]{a});
+            Check(oldTail.Records==0 && oldTail.ClaudeFiles[a.FullName].Tail==null,
+                "expired assistant tail still suppresses summary");
+            File.AppendAllText(a.FullName,"\n"+Dated(-61)+"\n"+Dated(1)+"\n");
+            var edge=ClaudeTokenUsage.ReadFiles(today,new[]{a},null,oldTail);
+            Check(edge.Days.First()==3 && edge.Records==1 && edge.ClaudeFiles[a.FullName].Rows.Count==1,
+                "bound Claude index after append");
+            var tomorrow=ClaudeTokenUsage.ReadFiles(today.AddDays(1),new[]{a},null,edge);
+            Check(tomorrow.Days.Last()==3 && tomorrow.Records==1 && tomorrow.ClaudeFiles[a.FullName].Rows.Count==1,
+                "reindex unchanged log across midnight");
 
             Check(GeminiUsage.ActivityStamp(Path.Combine(root,"absent"))==null,"no Google activity source");
             string idle=GeminiUsage.ActivityStamp(root);
@@ -501,6 +582,12 @@ internal static class ThreeTests
             var full=GeminiUsage.Read(today,root,empty);
             Check(full!=empty && full.Issues==0 && full.Days.Last()==20 && full.Records==1,"pending WAL commit detected");
             Check(GeminiUsage.Read(today,root,full)==full,"reuse populated database");
+            var oldest=GeminiUsage.Read(today.AddDays(61),root,full);
+            Check(oldest.Days.First()==20 && oldest.GoogleFiles[path].Rows.Count==1,"oldest visible Gemini generation");
+            var aged=GeminiUsage.Read(today.AddDays(62),root,oldest);
+            Check(aged.Records==0 && aged.GoogleFiles[path].Rows.Count==0 &&
+                GeminiUsage.Read(today.AddDays(62),root,aged)==aged,"drop old Gemini rows, retain the file stamp");
+            Check(GeminiUsage.Read(today,root,aged).Days.Last()==20,"rebuild after clock rollback");
             string latest=GeminiUsage.ActivityStamp(root);
             Sql("CREATE TABLE ui_state(n INTEGER);INSERT INTO ui_state VALUES(1);");
             Check(latest==GeminiUsage.ActivityStamp(root),"ignore unrelated desktop writes");
@@ -590,6 +677,11 @@ internal static class ThreeTests
             Check(!ClaudeTray.NeedsRefresh(d,d.At.AddMinutes(19),false) && ClaudeTray.NeedsRefresh(d,d.At.AddMinutes(20),false),"wake only when stale");
             Check(!ClaudeTray.NeedsRefresh(d,d.At.AddMinutes(4),true) && ClaudeTray.NeedsRefresh(d,d.At.AddMinutes(5),true),"manual cooldown");
             var quotaRows=ClaudeTray.Parse(new[]{"5 小时限额：1%","每周 · 所有模型：0%","每周 · Fable：97%"},now);
+            var partialClaude=new ServiceReading{At=now,State=ReadingState.Ok,Week=new QuotaWindow{Minutes=10080}};
+            Check(ClaudeTray.NeedsRefresh(partialClaude,now,false) &&
+                ClaudeTray.PreferComplete(partialClaude,quotaRows).Complete,"partial history can recover from tray");
+            partialClaude.Week.UsedPercent=91;
+            Check(ClaudeTray.PreferComplete(partialClaude,quotaRows)==partialClaude,"reject contradictory tray data");
             Check(quotaRows.FromTray && quotaRows.Five.UsedPercent==1 && quotaRows.Week.UsedPercent==0,"tray usage fields");
             Check(ClaudeTray.Parse(new[]{"5-hour limit: 10%","Weekly · Fable: 77%"},now)==null,"tray model is not weekly");
             var localDate=new DateTime(2026,12,31,22,30,0,DateTimeKind.Local);
@@ -597,6 +689,9 @@ internal static class ThreeTests
             Check(trayReset.Five.ResetUtc?.ToLocalTime().Year==2027 && trayReset.Week.UsedPercent==22,"English tray year boundary");
             string history="{\"version\":2,\"samples\":[{\"t\":"+ts+",\"org\":\"first\",\"u\":{\"fh\":99,\"sd\":81}},{\"t\":"+ts+",\"org\":\"second\",\"u\":{}},{\"t\":"+ts+",\"org\":\"second\",\"u\":{\"fh\":1,\"sd\":0}}]}";
             var desk=OtherQuotas.ParseClaude(history,now);
+            string extra="{\"t\":"+ts+",\"org\":\"second\",\"u\":{\"fh\":98,\"sd\":39}},";
+            var repeated=OtherQuotas.ParseClaude(history.Replace("\"samples\":[","\"samples\":["+extra),now);
+            Check(repeated.History.Length==1 && repeated.History[0].Five==1,"last complete reading for each day");
             Check(desk.History.Length==1 && desk.History[0].Week==0 && desk.Current.UsedPercent==1,"user scope, absent fields, reported zero");
             var screen=new[]{"套餐使用限额","Ultra","当前会话","2 倍","22:30 重置","已使用 0%","每周限额","所有模型","2 倍","周四06:00 重置","已使用 0%","Fable","已使用 97%"};
             var empty=ClaudePanel.Parse(screen,now);
