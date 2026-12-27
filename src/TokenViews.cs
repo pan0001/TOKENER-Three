@@ -129,7 +129,7 @@ namespace TOKENER
 
         void DrawWeek()
         {
-            if(prefs.Presenting || !prefs.Shows("Tokens"))return;
+            if(DeferPanel || prefs.Presenting || !prefs.Shows("Tokens"))return;
             P<Border>("UsageCard").ShowPart(true);
             P<Button>("AnalysisRefresh").IsEnabled=!ActiveLoading && (tokenSource!=0 || !busy);
             int length=OverviewSpan;

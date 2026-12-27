@@ -74,7 +74,7 @@ namespace TOKENER
             var now=DateTime.UtcNow;
             if(tokenSource==1)
             {
-                if((now-lastGoogle).TotalSeconds>=10)nextGoogle=now;
+                RequestGoogle(now);
             }
             else {manualClaude=true;nextClaude=now;}
             PollOthers(now);
@@ -96,6 +96,9 @@ namespace TOKENER
             P<TextBlock>("SyncHint").Text=ag ?
                 Ui.T("仅查询 Gemini 的五小时和每周额度。Token 统计仅包含本机 Gemini 记录。","Only Gemini limits and locally recorded Gemini tokens are shown.") :
                 Ui.T("读取独立 Claude 桌面版套餐。仅统计本机有 Token 记录的桌面会话。","Claude Desktop plan limits and local sessions reporting token counts.");
+            if(ag && row.Reused)
+                P<TextBlock>("SyncHint").Text=Ui.T("本机记录未变化，沿用上次额度。手动刷新可立即联网核对。",
+                    "No change in local records. Showing the last quota. Refresh to check online.");
             P<TextBlock>("SyncAt").Text=Stamp(row.At);
             double seconds=Math.Ceiling(((ag?nextGoogle:nextClaude)-DateTime.UtcNow).TotalSeconds);
             P<TextBlock>("SyncNext").Text=ActiveBusy ? Ui.T("正在核对","Syncing…") : seconds<=0 ? Ui.T("即将核对","Soon") :
