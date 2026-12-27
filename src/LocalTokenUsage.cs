@@ -187,7 +187,12 @@ namespace TOKENER
                 {
                     Wire stats=row.Part(1).Part(4);
                     string id=stats.Part(7).Id;
-                    if(id.Length==0)return Stamp(path);
+                    // Older records may not have a generation ID. Use the
+                    // row index instead: the reader itself can create WAL
+                    // sidecars and change file timestamps during inspection.
+                    if(id.Length==0)
+                        id="row:"+Rows(db,"SELECT CAST(MAX(rowid) AS TEXT) FROM gen_metadata")
+                            .Select(value=>value.Name).First();
                     return id+":"+stats.Number(2)+":"+stats.Number(3)+":"+stats.Number(4)+":"+stats.Number(5);
                 }
                 return "-";
