@@ -2,13 +2,13 @@
 
 在 Windows 11 任务栏上用三个独立圆环查看 **Codex、Antigravity 中的 Gemini 和 Claude 桌面版** 的剩余额度。点击任意圆环，可以看该服务的周期额度、重置时间和 Token 用量。断线时会标明缓存时间，恢复连接后自动更新。
 
-**[下载 Windows 11 x64 一键安装包](https://github.com/pan0001/TOKENER-Three/releases/download/v3.5.6.9/TOKENER-Three-3.5.6.9-Setup-x64.exe)**　·　[版本说明](https://github.com/pan0001/TOKENER-Three/releases/tag/v3.5.6.9)　·　[SHA-256 校验文件](https://github.com/pan0001/TOKENER-Three/releases/download/v3.5.6.9/TOKENER-Three-3.5.6.9-Setup-x64.exe.sha256)
+**[下载 Windows 11 x64 一键安装包](https://github.com/pan0001/TOKENER-Three/releases/download/v3.5.6.10/TOKENER-Three-3.5.6.10-Setup-x64.exe)**　·　[版本说明](https://github.com/pan0001/TOKENER-Three/releases/tag/v3.5.6.10)　·　[SHA-256 校验文件](https://github.com/pan0001/TOKENER-Three/releases/download/v3.5.6.10/TOKENER-Three-3.5.6.10-Setup-x64.exe.sha256)
 
 这是基于 [Pengluxin/TOKENER](https://github.com/Pengluxin/TOKENER/tree/e4a2f8013244400ae9e4ba058f3bc709922134104974ee63afcbbc3c59760af7/01-Repository) 的独立社区版本，保留上游 [MIT 许可](LICENSE)。三环版与原版共用偏好设置和隐私选择，一次运行其中一个版本。安装时可以保留原版。
 
 ## Windows 一键安装
 
-当前版本为 3.5.6.9，安装包约 25 MB。无需预装原版 TOKENER、Git 或编译器。
+当前版本为 3.5.6.10，安装包约 25 MB。无需预装原版 TOKENER、Git 或编译器。
 
 双击安装包，点「立即安装」。默认安装到当前用户的 `%LOCALAPPDATA%\Programs\TOKENER-Three`，建立开始菜单快捷方式并运行。首次安装默认随 Windows 登录启动，可以取消勾选。升级沿用已有的启动选择、偏好和缓存。运行中的 TOKENER 会先退出，原版程序文件保留。首次使用仍需确认应用内的协议。安装包不包含任何个人登录状态，需在本机登录相应的客户端。
 
@@ -20,7 +20,7 @@
 安装包未使用代码签名证书。可将下列命令的结果与同一发布页的 `.sha256` 文件比对。
 
 ~~~powershell
-Get-FileHash -Algorithm SHA256 .\TOKENER-Three-3.5.6.9-Setup-x64.exe
+Get-FileHash -Algorithm SHA256 .\TOKENER-Three-3.5.6.10-Setup-x64.exe
 ~~~
 
 ## 使用
@@ -80,9 +80,11 @@ Claude 桌面版的用量统计在本次运行中按文件记录读取进度，�
 
 保持已登录的 Claude 桌面版运行。默认从本机 plan-usage-history.json 最新一条记录读取当前会话和每周「所有模型」的已用百分比。橙色内环对应当前会话，外环对应每周「所有模型」，Fable 等单模型额度不计入。详情页显示各周期的剩余比例。数据分析显示已用比例，并按所选日期列出同一组织每天最后一次有效读数。没有对应字段的样本不会被当作零。超过 35 分钟的旧记录不再作为实时额度。若已有有效缓存，会标明上次同步时间。
 
-缺少任一周期的有效读数或者记录已超过 20 分钟时，程序会等到电脑空闲 12 秒、退出全屏且 TOKENER 面板关闭后，尝试触发 Claude 自身的托盘刷新。桌面版的托盘菜单可能短暂出现。只检查对应的 Electron 托盘图标和本次打开的菜单，不移动鼠标、不选择菜单项、不打开聊天或设置。Claude 会自行同步登录账户，程序优先采用本地新记录，也能识别中英文菜单中的套餐比例和重置时间。桌面客户端或 Windows 更新可能影响菜单识别。若同一次检查中菜单没有正常收起，会暂停自动查看。
+缺少任一周期的有效读数、恢复时间或记录已超过 20 分钟时，程序会等到电脑空闲 12 秒、退出全屏且 TOKENER 面板关闭后，尝试触发 Claude 自身的托盘刷新。桌面版的托盘菜单可能短暂出现。只检查对应的 Electron 托盘图标和本次打开的菜单，不移动鼠标、不选择菜单项、不打开聊天或设置。Claude 会自行同步登录账户，程序优先采用本地新记录，也能识别中英文菜单中的套餐比例和重置时间。桌面客户端或 Windows 更新可能影响菜单识别。若同一次检查中菜单没有正常收起，会暂停自动查看。
 
-在设置的详情选项里可以关闭「自动刷新 Claude 托盘额度」。停用后仍能读取本地套餐文件和用户已打开的用量页。详情顶部的刷新按钮在自动刷新开启且读数超过 5 分钟时，也会请求桌面版更新。Claude 每隔几分钟才写入一次数据，刷新时可能还没有新的记录。桌面聊天未公开的 Token 数不会从占用比例估算。
+悬停在任务栏圆环或打开 Claude 详情，可以分别查看 5 小时和每周「所有模型」的本地恢复时间与倒计时。Claude 历史文件只提供百分比时，程序会尝试从已打开的用量页或托盘菜单补齐时间。同一组织的后续记录在当前周期内沿用已核对的时间，重新启动后也能恢复。周期到期、用量回落或切换组织后会重新核对。Windows 暂时无法显示托盘菜单时，可以在 Claude 详情点击刷新。
+
+在设置的详情选项里可以关闭「自动刷新 Claude 托盘额度」。停用后仍能读取本地套餐文件和用户已打开的用量页。详情顶部的刷新按钮在自动刷新开启且缺少恢复时间或读数超过 5 分钟时，也会请求桌面版更新。Claude 每隔几分钟才写入一次数据，刷新时可能还没有新的记录。桌面聊天未公开的 Token 数不会从占用比例估算。
 
 启动时可选的截图读数也带星号，悬停注明截图来源。截图数据只在内存中保存，服务提供最新读数后自动替换。离开用量页后，最近的页面或截图读数最长保留 35 分钟，重启清除。不能以截图作为实时额度。若看见虚线，可以重新打开 Claude 用量页。
 

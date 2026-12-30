@@ -21,7 +21,8 @@ namespace TOKENER
         static DateTime retryAfter;
         internal static bool NeedsRefresh(ServiceReading history,DateTime now,bool manual)
         {
-            return !history.Complete || now-history.At>=TimeSpan.FromMinutes(manual?5:20);
+            return !history.Complete || !history.Five.ResetUtc.HasValue || !history.Week.ResetUtc.HasValue ||
+                now-history.At>=TimeSpan.FromMinutes(manual?5:20);
         }
 
         // The right-click notification also asks Claude to refresh its own cache.
@@ -39,7 +40,7 @@ namespace TOKENER
                 retryAfter=now.AddMinutes(2);
                 return prior;
             }
-            retryAfter=now.AddMinutes(10);
+            retryAfter=now.AddMinutes(Status=="NoMenu" ? 1 : 10);
             for(int i=0;i<10;i++)
             {
                 Thread.Sleep(400);
@@ -49,29 +50,96 @@ namespace TOKENER
                 if(sample.At>prior.At)
                 {
                     if(sample.Current!=null)Status="Updated";
-                    if(!Paused && prior.Owner!=null && sample.Owner==prior.Owner)
+                    if(prior.Owner!=null && sample.Owner==prior.Owner)
                         return PreferComplete(sample,menu);
                     return sample;
                 }
             }
-            if(menu!=null && menu.Current!=null && !Paused)
+            if(menu?.Complete==true)
             {
                 if(!prior.Complete && prior.Current!=null)return PreferComplete(prior,menu);
-                menu.History=prior.History;
-                return menu;
+                return WithDetails(prior,menu,DateTime.UtcNow);
             }
             return prior;
         }
+        // An open usage page can lag behind the desktop history. A pair of
+        // explicit deadlines lets us check that both readings belong to the
+        // same windows before using an earlier timestamp with higher usage.
+        internal static bool HistoryAhead(ServiceReading file,ServiceReading details,DateTime now)
+        {
+            if(file?.Complete!=true || details?.Complete!=true || file.Owner==null ||
+                file.Owner!=details.Owner || file.At<now.AddMinutes(-20))return false;
+            bool SamePeriod(QuotaWindow row,QuotaWindow shown) =>
+                row.Minutes==shown.Minutes && row.UsedPercent>=shown.UsedPercent &&
+                shown.ResetUtc is DateTime end && end>file.At && end>now &&
+                (end-file.At).TotalMinutes<=row.Minutes+2 &&
+                (!row.ResetUtc.HasValue || row.ResetUtc==end);
+            return SamePeriod(file.Five,details.Five) && SamePeriod(file.Week,details.Week) &&
+                (file.Five.UsedPercent>details.Five.UsedPercent || file.Week.UsedPercent>details.Week.UsedPercent);
+        }
+
+        internal static ServiceReading WithDetails(ServiceReading file,ServiceReading details,DateTime now)
+        {
+            if(details.Owner!=null && details.Owner!=file.Owner)return file;
+            details.Owner=file.Owner;
+            details.History=file.History;
+            return HistoryAhead(file,details,now) ? CopyTimes(file,details) : details;
+        }
+
+        internal static ServiceReading CopyTimes(ServiceReading file,ServiceReading details)
+        {
+            file.Five.ResetUtc=details.Five.ResetUtc;
+            file.Week.ResetUtc=details.Week.ResetUtc;
+            return file;
+        }
+
         // Never splice percentages from different samples. A complete tray
         // reading can supersede a partial file only when the overlap agrees.
         internal static ServiceReading PreferComplete(ServiceReading sample,ServiceReading menu)
         {
-            if(sample.Complete || sample.Current==null || menu?.Complete!=true)return sample;
+            if(sample.Current==null || menu?.Complete!=true || (menu.Owner!=null && menu.Owner!=sample.Owner))
+                return sample;
+            if(sample.Complete)
+            {
+                menu.Owner=sample.Owner;
+                if(HistoryAhead(sample,menu,DateTime.UtcNow))return CopyTimes(sample,menu);
+                // An updated file owns the percentages. Only take matching
+                // deadlines from the menu opened during this same check.
+                if(sample.Five.UsedPercent==menu.Five.UsedPercent)sample.Five.ResetUtc=sample.Five.ResetUtc??menu.Five.ResetUtc;
+                if(sample.Week.UsedPercent==menu.Week.UsedPercent)sample.Week.ResetUtc=sample.Week.ResetUtc??menu.Week.ResetUtc;
+                return sample;
+            }
             if(sample.ActiveFive!=null && sample.Five.UsedPercent!=menu.Five.UsedPercent)return sample;
             if(sample.ActiveWeek!=null && sample.Week.UsedPercent!=menu.Week.UsedPercent)return sample;
             menu.Owner=sample.Owner;
             menu.History=sample.History;
             return menu;
+        }
+
+        // The desktop history contains usage only. A newer reading can
+        // inherit a deadline from the same organization and cycle, never a
+        // percentage or a new observation time. Keep expired deadlines on
+        // pre-reset samples so those samples cannot reappear as live data.
+        internal static ServiceReading RestoreTimes(ServiceReading fresh,ServiceReading previous,DateTime now)
+        {
+            if(fresh.State!=ReadingState.Ok || fresh.Owner==null || previous?.Owner!=fresh.Owner ||
+                previous.Snapshot || previous.At>now.AddMinutes(2))return fresh;
+            void Restore(QuotaWindow current,QuotaWindow saved)
+            {
+                if(current==null || current.ResetUtc.HasValue || !(saved?.ResetUtc is DateTime reset) ||
+                    saved.Minutes!=current.Minutes || reset<=previous.At ||
+                    (reset-previous.At).TotalMinutes>current.Minutes+2)return;
+                if(reset<=now)
+                {
+                    if(fresh.At<reset)current.ResetUtc=reset;
+                    return;
+                }
+                if(fresh.At>=previous.At && current.UsedPercent>=saved.UsedPercent)
+                    current.ResetUtc=reset;
+            }
+            Restore(fresh.Five,previous.Five);
+            Restore(fresh.Week,previous.Week);
+            return fresh;
         }
 
         // Electron shell/browser/ui/win/notify_icon_host.cc handles the
@@ -90,6 +158,7 @@ namespace TOKENER
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr w);
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr w);
+        [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int pid);
         [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput info);
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool PostMessage(IntPtr w,uint msg,IntPtr wp,IntPtr lp);
@@ -247,6 +316,13 @@ namespace TOKENER
                 if(previous==host || previous==IntPtr.Zero || Class(previous)=="#32768" || !Available(manual))return null;
                 if(thread==0 || Class(host)!=HostClass || Owner(host)!=pid)return null;
                 Status="NoMenu";
+                // Electron needs foreground permission to display the menu.
+                // Only pass it to the validated Claude host on a user refresh.
+                if(manual)
+                {
+                    using(var self=Process.GetCurrentProcess())
+                        if(Owner(previous)==self.Id)AllowSetForegroundWindow(pid);
+                }
                 if(!PostMessage(host,TrayCallback,(IntPtr)id,(IntPtr)RightDown))return null;
                 for(int attempt=0;attempt<20;attempt++)
                 {
@@ -255,12 +331,18 @@ namespace TOKENER
                     if(candidates.Length!=1)continue;
                     var w=candidates[0];
                     if(Owner(w)!=pid)continue;
-                    if(Class(w)!="Chrome_WidgetWin_2" && Class(w)!="#32768" &&
-                        AutomationElement.FromHandle(w).Current.ControlType!=ControlType.Menu)continue;
-                    popup=w;
-                    Status="Menu";
-                    var sample=ReadMenu(popup);
-                    if(sample!=null){Status="OK";return sample;}
+                    // Recent Claude builds wrap an accessible Menu in a Pane.
+                    // Only claim that window after recognizing both quota rows.
+                    bool native=Class(w)=="Chrome_WidgetWin_2" || Class(w)=="#32768";
+                    if(!native)
+                    {
+                        var root=AutomationElement.FromHandle(w);
+                        if(root.Current.ControlType!=ControlType.Menu && root.FindFirst(TreeScope.Descendants,
+                            new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Menu))==null)continue;
+                    }
+                    if(native)popup=w;
+                    var sample=ReadMenu(w);
+                    if(sample!=null){popup=w;Status="OK";return sample;}
                     if(attempt>4)break;
                 }
                 return null;
@@ -275,8 +357,10 @@ namespace TOKENER
                     PostMessage(popup,CancelMode,IntPtr.Zero,IntPtr.Zero);
                     if(GetForegroundWindow()==host)PostMessage(host,CancelMode,IntPtr.Zero,IntPtr.Zero);
                     Thread.Sleep(85);
-                    if(IsWindowVisible(popup) && Owner(popup)==pid && IsMenu(popup) && GetForegroundWindow()==host)
-                        PostMessage(host,0x100,(IntPtr)0x1B,(IntPtr)1);
+                    var foreground=GetForegroundWindow();
+                    if(IsWindowVisible(popup) && Owner(popup)==pid && IsMenu(popup) && tick==Last() &&
+                        Owner(foreground)==pid)
+                        PostMessage(foreground==host ? host : popup,0x100,(IntPtr)0x1B,(IntPtr)1);
                     Thread.Sleep(85);
                 }
                 if(popup==IntPtr.Zero && host!=IntPtr.Zero && GetForegroundWindow()==host && Owner(host)==pid)

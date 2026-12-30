@@ -151,6 +151,23 @@ namespace TOKENER
                 png.Frames.Add(BitmapFrame.Create(bitmap));
                 using(var image=File.Create(".dev/offline-"+i+".png"))png.Save(image);
             }
+            var org=QuotaReader.OwnerTag("test-org");
+            var withDates=new ServiceReading {Owner=org,Five=a,Week=b,State=ReadingState.Ok,At=now};
+            ResolveQuota(2,withDates,now);
+            reload.Flush();
+            var recovered=new UsageCache(path)[2].Read(now,includeExpired:true);
+            var fromFile=new ServiceReading {Owner=org,State=ReadingState.Ok,At=now.AddSeconds(12),
+                Five=new QuotaWindow{Minutes=300,UsedPercent=24},Week=new QuotaWindow{Minutes=10080,UsedPercent=71}};
+            claude=ClaudeTray.RestoreTimes(fromFile,recovered,now.AddSeconds(15));
+            SelectSource(2);
+            Render();
+            var firstTime=((FrameworkElement)P<ContentControl>("First").Content).Find<TextBlock>("Time");
+            var secondTime=((FrameworkElement)P<ContentControl>("Second").Content).Find<TextBlock>("Time");
+            assert(firstTime.Text.Contains("恢复") && secondTime.Text.Contains("恢复") &&
+                readingTip.Rows.Count(r=>r.Label.StartsWith("Claude") && r.Detail.Contains("恢复") && !string.IsNullOrEmpty(r.Countdown))==2,
+                "Claude UI after restart has two reset times and countdowns");
+            reload.Store(2,now,d,e,org);
+            claude=reload[2].Read(DateTime.UtcNow);
             var tomorrow=reload[0].Tokens.Restore(0,today.AddDays(1));
             assert(tomorrow.Days.Last()==null && tomorrow.Days[60]==1000 && tomorrow.Days[59]==0,"midnight alignment");
             var liveService=new ServiceReading{At=now.AddSeconds(20),State=ReadingState.Ok,Five=d,Week=b};
@@ -460,6 +477,46 @@ internal static class ThreeTests
     [System.Runtime.InteropServices.DllImport("winsqlite3.dll",CallingConvention=System.Runtime.InteropServices.CallingConvention.Cdecl)]
     static extern int sqlite3_close(IntPtr db);
 
+    static void TestClaudeDeadlines(DateTime now)
+    {
+        ServiceReading Sample(int five,int week,DateTime at,string org="team") => new ServiceReading {
+            Owner=org,At=at,State=ReadingState.Ok,FromTray=true,
+            Five=new QuotaWindow{UsedPercent=five,Minutes=300},
+            Week=new QuotaWindow{UsedPercent=week,Minutes=10080}
+        };
+        var menu=Sample(12,41,now.AddMinutes(-2));
+        menu.Five.ResetUtc=now.AddHours(2);
+        menu.Week.ResetUtc=now.AddDays(4);
+        var file=Sample(12,41,now.AddMinutes(-1));
+        var both=ClaudeTray.PreferComplete(file,menu);
+        Check(both==file && both.Five.ResetUtc==menu.Five.ResetUtc && both.Week.ResetUtc==menu.Week.ResetUtc,
+            "new percentages-only file keeps matching tray dates");
+        var advanced=Sample(14,42,now.AddMinutes(-3));
+        var chosen=ClaudeTray.WithDetails(advanced,menu,now);
+        Check(chosen==advanced && chosen.Five.UsedPercent==14 && chosen.Week.UsedPercent==42 &&
+            chosen.Five.ResetUtc==menu.Five.ResetUtc && chosen.Week.ResetUtc==menu.Week.ResetUtc &&
+            chosen.At==now.AddMinutes(-3),"a lagging open page supplies dates without lowering the latest usage");
+        Check(!ClaudeTray.HistoryAhead(Sample(14,42,now,"another"),menu,now),"different org cannot reuse dates");
+        Check(!ClaudeTray.HistoryAhead(Sample(14,42,now.AddHours(-4)),menu,now),"previous cycle cannot raise current usage");
+        var conflict=ClaudeTray.PreferComplete(Sample(4,41,now),menu);
+        Check(conflict.Five.ResetUtc==null && conflict.Week.ResetUtc==menu.Week.ResetUtc,"contradictory tray window ignored");
+        var next=ClaudeTray.RestoreTimes(Sample(13,43,now),file,now);
+        Check(next.At==now && next.Five.UsedPercent==13 && next.Week.UsedPercent==43 &&
+            next.Five.ResetUtc==menu.Five.ResetUtc && next.Week.ResetUtc==menu.Week.ResetUtc,"usage advances without losing dates");
+        var rolled=ClaudeTray.RestoreTimes(Sample(1,49,now),file,now);
+        Check(rolled.Five.ResetUtc==null && rolled.Week.ResetUtc!=null,"rolling one window leaves the other intact");
+        var other=ClaudeTray.RestoreTimes(Sample(14,55,now,"other"),file,now);
+        Check(other.Five.ResetUtc==null && other.Week.ResetUtc==null,"no cross-organization reset");
+        var old=ClaudeTray.RestoreTimes(Sample(12,42,now),file,now.AddHours(3));
+        Check(old.Five.ResetUtc==menu.Five.ResetUtc && old.Five.ResetUtc<=now.AddHours(3) && old.Week.ResetUtc>now.AddHours(3),
+            "a pre-reset file retains its past deadline at the simulated time");
+        var newPeriod=ClaudeTray.RestoreTimes(Sample(16,45,now.AddHours(3)),file,now.AddHours(3));
+        Check(newPeriod.Five.ResetUtc==null && newPeriod.Week.ResetUtc!=null,"do not copy an elapsed deadline to a new window");
+        var exact=Sample(13,43,now);
+        exact.Five.ResetUtc=now.AddMinutes(9);
+        Check(ClaudeTray.RestoreTimes(exact,file,now).Five.ResetUtc==now.AddMinutes(9),"current authoritative time wins");
+    }
+
     static void TestGoogleRefresh()
     {
         var policy=new GoogleRefresh();
@@ -715,8 +772,13 @@ internal static class ThreeTests
             Check(d.Current.UsedPercent==61,"desktop units");
             Check(OtherQuotas.ParseClaude(cl,now.AddHours(1)).Current==null,"stale");
             Check(OtherQuotas.ParseClaude(cl.Replace("}]}","},{\"t\":"+ts+",\"u\":{}}]}"),now).Current==null,"no stale account fallback");
-            Check(!ClaudeTray.NeedsRefresh(d,d.At.AddMinutes(19),false) && ClaudeTray.NeedsRefresh(d,d.At.AddMinutes(20),false),"wake only when stale");
-            Check(!ClaudeTray.NeedsRefresh(d,d.At.AddMinutes(4),true) && ClaudeTray.NeedsRefresh(d,d.At.AddMinutes(5),true),"manual cooldown");
+            var timedHistory=OtherQuotas.ParseClaude(cl,now);
+            Check(ClaudeTray.NeedsRefresh(timedHistory,now,false),"percentages alone do not supply reset times");
+            timedHistory.Five.ResetUtc=now.AddHours(2);
+            Check(ClaudeTray.NeedsRefresh(timedHistory,now,false),"missing weekly deadline requests the tray");
+            timedHistory.Week.ResetUtc=now.AddDays(3);
+            Check(!ClaudeTray.NeedsRefresh(timedHistory,timedHistory.At.AddMinutes(19),false) && ClaudeTray.NeedsRefresh(timedHistory,timedHistory.At.AddMinutes(20),false),"wake only when stale");
+            Check(!ClaudeTray.NeedsRefresh(timedHistory,timedHistory.At.AddMinutes(4),true) && ClaudeTray.NeedsRefresh(timedHistory,timedHistory.At.AddMinutes(5),true),"manual cooldown");
             var quotaRows=ClaudeTray.Parse(new[]{"5 小时限额：1%","每周 · 所有模型：0%","每周 · Fable：97%"},now);
             var partialClaude=new ServiceReading{At=now,State=ReadingState.Ok,Week=new QuotaWindow{Minutes=10080}};
             Check(ClaudeTray.NeedsRefresh(partialClaude,now,false) &&
@@ -726,6 +788,10 @@ internal static class ThreeTests
             Check(quotaRows.FromTray && quotaRows.Five.UsedPercent==1 && quotaRows.Week.UsedPercent==0,"tray usage fields");
             Check(ClaudeTray.Parse(new[]{"5-hour limit: 10%","Weekly · Fable: 77%"},now)==null,"tray model is not weekly");
             var localDate=new DateTime(2026,12,31,22,30,0,DateTimeKind.Local);
+            var chinese=ClaudeTray.Parse(new[]{"5 小时限额：12% · 1月1日 0:15 重置",
+                "每周 · 所有模型：48% · 1月2日 6:00 重置","每周 · Fable：11% · 1月3日 8:00 重置"},localDate.ToUniversalTime());
+            Check(chinese.Five.ResetUtc?.ToLocalTime()==localDate.Date.AddDays(1).AddMinutes(15) &&
+                chinese.Week.ResetUtc?.ToLocalTime()==localDate.Date.AddDays(2).AddHours(6),"Chinese tray dates and all-model selection");
             var trayReset=ClaudeTray.Parse(new[]{"5-hour limit: 19% · resets Jan 1, 1:30 AM","Weekly · all models: 22% · resets Jan 3, 2:30 AM"},localDate.ToUniversalTime());
             Check(trayReset.Five.ResetUtc?.ToLocalTime().Year==2027 && trayReset.Week.UsedPercent==22,"English tray year boundary");
             string history="{\"version\":2,\"samples\":[{\"t\":"+ts+",\"org\":\"first\",\"u\":{\"fh\":99,\"sd\":81}},{\"t\":"+ts+",\"org\":\"second\",\"u\":{}},{\"t\":"+ts+",\"org\":\"second\",\"u\":{\"fh\":1,\"sd\":0}}]}";
@@ -740,6 +806,7 @@ internal static class ThreeTests
             Check(ClaudePanel.Parse(screen.Where(s=>!s.Contains("0%")),now)==null,"no Fable fallback");
             Check(ClaudePanel.Parse(new[]{"Current session","12% used","Weekly limits","All models","75% used"},now).Current.UsedPercent==75,"English");
             Check(ServiceReading.Limiting(new QuotaWindow{ResetUtc=now.AddMinutes(-2), UsedPercent=100},a.Five)==a.Five,"reset");
+            TestClaudeDeadlines(now);
             var today=DateTime.Today;
             string testTime=DateTimeOffset.Now.ToString("o");
             string sample="{\"type\":\"assistant\",\"timestamp\":\""+testTime+"\",\"message\":{\"id\":\"sample\",\"content\":[{\"text\":\"not counted\"}],\"usage\":{\"input_tokens\":10,\"output_tokens\":7,\"cache_creation_input_tokens\":4,\"cache_read_input_tokens\":100}}}";

@@ -70,14 +70,17 @@ namespace TOKENER
             public Period First,Second;
             public Totals Tokens;
 
-            internal ServiceReading Read(DateTime now)
+            internal ServiceReading Read(DateTime now,bool includeExpired=false)
             {
                 if(At<=0 || At>now.AddMinutes(2).Ticks)return null;
                 DateTime stamp=new DateTime(At,DateTimeKind.Utc);
-                var a=First?.Read(stamp,now);
-                var b=Second?.Read(stamp,now);
+                // Only the Claude history merger needs the deadlines as
+                // observed, including a deadline that has just passed.
+                var checkAt=includeExpired ? stamp : now;
+                var a=First?.Read(stamp,checkAt);
+                var b=Second?.Read(stamp,checkAt);
                 if(a==null && b==null)return null;
-                return new ServiceReading{State=ReadingState.Cached,At=stamp,Five=a,Week=b};
+                return new ServiceReading{State=ReadingState.Cached,At=stamp,Owner=Owner,Five=a,Week=b};
             }
         }
 
