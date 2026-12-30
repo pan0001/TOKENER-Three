@@ -174,6 +174,7 @@ namespace TOKENER
                     TokenEntries=Enumerable.Range(0,3).Count(k=>savedUsage[k].Tokens!=null),
                     CacheWriteFailed=savedUsage.Failed,
                     Codex=data?.HasWindows==true && !data.Cached, Google=google.State.ToString(), Claude=claude.State.ToString(),
+                    ClaudeFiveReset=claude.ActiveFive?.ResetUtc!=null, ClaudeWeekReset=claude.ActiveWeek?.ResetUtc!=null,
                     FromUsagePage=claude.FromPanel, FromDesktopTray=claude.FromTray && claude.Current!=null, AutoTray=prefs.Shows("ClaudeTray"), Snapshot=claude.Snapshot, GoogleSegments=B<Canvas>("GoogleRing").Children.Count,
                     GeminiInner=B<Canvas>("GoogleFiveRing").IsVisible && google.ActiveFive!=null,
                     GeminiOuter=google.ActiveWeek!=null && prefs.Antigravity.Mode==0,
@@ -247,9 +248,10 @@ namespace TOKENER
             bool force=ag && manualGoogle;
             if(ag)manualGoogle=false;
             bool observe=ag && prefs.Shows("Tokens") && !prefs.Presenting;
+            var savedClaude=ag ? null : savedUsage?[2].Read(now,includeExpired:true);
             var reading=await Task.Run(()=>ag ?
                 googleRefresh.Check(now,force,observe,()=>GeminiUsage.ActivityStamp(),()=>OtherQuotas.ReadGoogle()) :
-                OtherQuotas.ReadClaude(automatic,request));
+                OtherQuotas.ReadClaude(automatic,request,savedClaude));
             if(badge.Dispatcher.HasShutdownStarted || badge.Dispatcher.HasShutdownFinished) return;
             now=DateTime.UtcNow;
             int service=ag?1:2;
@@ -270,17 +272,19 @@ namespace TOKENER
             {
                 readingClaude=false;
                 claudeNormal=now.AddSeconds(30);
-                nextClaude=manualClaude?now:PollActivity.Due(now,seconds,reading);
+                nextClaude=manualClaude?now:PollActivity.Due(now,seconds,claude);
                 FetchLocalTokens(request,true);
-                bool olderPartial=claude.Complete && !reading.Complete && reading.Current!=null &&
-                    claude.Owner!=null && claude.Owner==reading.Owner;
-                if((claude.FromPanel || claude.Snapshot || olderPartial) && !reading.FromPanel && reading.At<=claude.At &&
-                    DateTime.UtcNow-claude.At<TimeSpan.FromMinutes(35) && claude.Current!=null)
+                bool sameOwner=claude.Owner!=null && claude.Owner==reading.Owner;
+                bool older=sameOwner && reading.Current!=null &&
+                    (reading.At<claude.At || (claude.Complete && !reading.Complete));
+                if((claude.Snapshot || (sameOwner && claude.FromPanel) || older) && !reading.FromPanel && reading.At<=claude.At &&
+                    now-claude.At<TimeSpan.FromMinutes(35) && claude.Current!=null && !ClaudeTray.HistoryAhead(reading,claude,now))
                 {
                     if(tokenSource==2)Render();
                     return;
                 }
-                reading=ResolveQuota(2,reading,DateTime.UtcNow);
+                reading=ResolveQuota(2,reading,now);
+                nextClaude=manualClaude?now:PollActivity.Due(now,seconds,reading);
                 if(claude.At==reading.At && claude.State==reading.State && claude.FromTray==reading.FromTray &&
                     claude.FromPanel==reading.FromPanel && claude.Week?.ResetUtc==reading.Week?.ResetUtc &&
                     claude.Five?.ResetUtc==reading.Five?.ResetUtc && claude.Week?.UsedPercent==reading.Week?.UsedPercent &&

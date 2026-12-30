@@ -217,19 +217,40 @@ namespace TOKENER
             else row.State=ReadingState.Ok;
             return row;
         }
-        internal static ServiceReading ReadClaude(bool automatic=false,bool manual=false)
+        internal static ServiceReading ReadClaude(bool automatic=false,bool manual=false,ServiceReading previous=null)
         {
             var history=ReadHistory(out var version);
+            var now=DateTime.UtcNow;
+            // The menu or open page can be ahead of the desktop history.
+            // Leave the newer, already timed reading in place until the next
+            // file sample instead of reopening the menu on every poll.
+            if(!manual && previous?.Owner!=null && previous.Owner==history.Owner &&
+                history.Current!=null && history.At<previous.At && !ClaudeTray.NeedsRefresh(previous,now,false))
+            {
+                if(ClaudeTray.HistoryAhead(history,previous,now))return ClaudeTray.CopyTimes(history,previous);
+                return history;
+            }
+            ClaudeTray.RestoreTimes(history,previous,now);
             try
             {
-                if(automatic && ClaudeTray.NeedsRefresh(history,DateTime.UtcNow,manual))
+                bool needsTime=history.ActiveFive?.ResetUtc==null || history.ActiveWeek?.ResetUtc==null;
+                if(manual || needsTime)
+                {
+                    var screen=ClaudePanel.Read();
+                    if(screen!=null)
+                    {
+                        screen=ClaudeTray.WithDetails(history,screen,now);
+                        ClaudeTray.RestoreTimes(screen,previous,now);
+                        if(screen.Five.ResetUtc.HasValue && screen.Week.ResetUtc.HasValue)return screen;
+                        if(!history.Complete || screen.Five.ResetUtc.HasValue || screen.Week.ResetUtc.HasValue)
+                            history=screen;
+                    }
+                }
+                if(automatic && ClaudeTray.NeedsRefresh(history,now,manual))
                     history=ClaudeTray.Refresh(history,manual,version);
-                if(history.Complete && !manual)return history;
-                var screen=ClaudePanel.Read();
-                if(screen!=null){screen.History=history.History;screen.Owner=history.Owner;return screen;}
             }
             catch(Exception){/* A busy tray must not prevent use of the local file. */}
-            return history;
+            return ClaudeTray.RestoreTimes(history,previous,DateTime.UtcNow);
         }
         // During a tray refresh the file often stays unchanged for several
         // seconds. Skip intermediate parses only. Always read the final sample.
