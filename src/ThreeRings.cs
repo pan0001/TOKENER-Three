@@ -104,13 +104,50 @@ namespace TOKENER
                 activity[index].Touch(now);
             return activity[index].Quiet(now);
         }
-        int CodexSeconds()
+        static bool JustReset(QuotaWindow window,DateTime now)
         {
-            bool idle=Quiet(0,DateTime.UtcNow);
-            if(panel.IsVisible && tokenSource==0 && !settings && page!=View.CoffeePage && !prefs.Presenting)
+            if(window?.UsedPercent!=0 || window.Minutes<=0 || !(window.ResetUtc is DateTime reset) || reset<=now)
+                return false;
+            double elapsed=window.Minutes-(reset-now).TotalMinutes;
+            return elapsed>=0 && elapsed<15;
+        }
+
+        bool CheckAfterReset(DateTime now) => data?.Source=="Codex" && !data.Cached &&
+            (JustReset(data.Primary,now) || JustReset(data.Secondary,now));
+
+        int CodexSeconds(DateTime now)
+        {
+            bool idle=Quiet(0,now);
+            bool viewing=panel.IsVisible && tokenSource==0 && !settings && page!=View.CoffeePage && !prefs.Presenting;
+            // A single weekly window can occupy either slot. Bound faster polling
+            // to the start of the actual period, even across application restarts.
+            if(viewing || CheckAfterReset(now))
                 return Math.Min(15,Interval);
             return PollActivity.Seconds(0,idle && data?.HasWindows==true && !data.Cached,Interval);
         }
+
+        DateTime NextCodexPoll(DateTime now)
+        {
+            if(lastPoll==DateTime.MinValue || lastPoll>now.AddSeconds(1) || pollStarted>lastPoll)
+                return now;
+            if(retryAt!=DateTime.MinValue)return retryAt;
+            if(verifyAccount)return lastPoll.AddSeconds(3);
+            if(resetSeen)return lastPoll.AddSeconds(10);
+            // Measure the interval between starts. Leave breathing room after
+            // a slow check, and never queue a second check while busy.
+            var due=pollStarted.AddSeconds(CodexSeconds(now));
+            var earliest=lastPoll.AddSeconds(5);
+            return due<earliest ? earliest : due;
+        }
+
+        void ScheduleCodexRetry(DateTime now,bool retrySoon)
+        {
+            failures=Math.Min(failures+1,5);
+            int delay=retrySoon ? Math.Min(60,5<<(failures-1)) :
+                Math.Max(Interval,Math.Min(300,10<<failures));
+            retryAt=now.AddSeconds(delay);
+        }
+
         DateTime checkActivity;
         internal static readonly Brush Orange=Ink("#F4804C");
         internal static readonly Brush[] GoogleColors={Ink("#4285F4"),Ink("#EA4335"),Ink("#FBBC05"),Ink("#34A853")};

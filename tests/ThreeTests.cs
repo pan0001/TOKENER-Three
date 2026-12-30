@@ -27,6 +27,47 @@ namespace TOKENER
                 if(!visible || !stats)throw new Exception("No saved data for "+ShortName(i));
             }
         }
+        internal void TestCodexPolling(Action<bool,string> assert)
+        {
+            var now=DateTime.UtcNow;
+            var week=new QuotaWindow{Minutes=10080,UsedPercent=0,ResetUtc=now.AddDays(7).AddMinutes(-10)};
+            data=new QuotaSnapshot{Source="Codex",Primary=week,UpdatedUtc=now};
+            pollStarted=now.AddSeconds(-7);
+            lastPoll=now;
+            assert(NextCodexPoll(now)==now.AddSeconds(8),"new full week uses a 15s start-to-start interval");
+            Render();
+            assert(B<TextBlock>("Value1").Text=="100%" &&
+                readingTip.Note.Contains(now.ToLocalTime().ToString("HH:mm:ss")),"live full quota includes the actual check time");
+            data.Primary=null;
+            data.Secondary=week;
+            assert(CodexSeconds(now)==15 && !CheckAfterReset(now.AddMinutes(5)),"either slot, bounded to first 15 minutes");
+            week.UsedPercent=1;
+            Render();
+            assert(B<TextBlock>("Value1").Text=="99%" && NextCodexPoll(now)==now.AddSeconds(23),
+                "first usage ends fast polling and does not add request latency");
+            week.UsedPercent=0;
+            data.Cached=true;
+            Render();
+            assert(!CheckAfterReset(now) && !readingTip.Note.Contains("上次核对"),"cached values never look freshly verified");
+            data.Cached=false;
+            week.ResetUtc=now.AddDays(8);
+            assert(!CheckAfterReset(now),"future window cannot trigger fast polling");
+            week.ResetUtc=null;
+            assert(!CheckAfterReset(now),"unknown reset cannot trigger fast polling");
+            week.ResetUtc=now.AddHours(5);
+            week.Minutes=300;
+            pollStarted=now.AddSeconds(-17);
+            assert(NextCodexPoll(now)==now.AddSeconds(5),"slow requests leave a gap before the next poll");
+            foreach(int delay in new[]{5,10,20,40,60,60})
+            {
+                ScheduleCodexRetry(now,true);
+                assert(NextCodexPoll(now)==now.AddSeconds(delay),"transport retry bypasses normal cadence "+delay);
+            }
+            ScheduleCodexRetry(now,false);
+            assert(NextCodexPoll(now)==now.AddSeconds(300),"server errors retain long backoff");
+            assert(NextCodexPoll(now.AddMinutes(-1))==now.AddMinutes(-1),"clock rollback releases retry");
+        }
+
         internal void TestCache(Action<bool,string> assert)
         {
             string dir=Path.Combine(".dev","cache-"+Guid.NewGuid().ToString("N"));
@@ -725,6 +766,7 @@ internal static class ThreeTests
             Visuals.ApplyAppearance(prefs);
             Motion.Enabled=false;
             if(args.Contains("--check-cache")){new Meter(prefs).CheckSavedProfile();return 0;}
+            new Meter(prefs).TestCodexPolling(Check);
             new Meter(prefs).TestCache(Check);
             var meter=new Meter(prefs);
             var c=new QuotaSnapshot{Primary=new QuotaWindow{UsedPercent=16,Minutes=10080,ResetUtc=now.AddDays(4)},Source="Codex",UpdatedUtc=now};

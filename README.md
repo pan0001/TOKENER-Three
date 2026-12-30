@@ -2,13 +2,13 @@
 
 在 Windows 11 任务栏上用三个独立圆环查看 **Codex、Antigravity 中的 Gemini 和 Claude 桌面版** 的剩余额度。点击任意圆环，可以看该服务的周期额度、重置时间和 Token 用量。断线时会标明缓存时间，恢复连接后自动更新。
 
-**[下载 Windows 11 x64 一键安装包](https://github.com/pan0001/TOKENER-Three/releases/download/v3.5.6.8/TOKENER-Three-3.5.6.8-Setup-x64.exe)**　·　[版本说明](https://github.com/pan0001/TOKENER-Three/releases/tag/v3.5.6.8)　·　[SHA-256 校验文件](https://github.com/pan0001/TOKENER-Three/releases/download/v3.5.6.8/TOKENER-Three-3.5.6.8-Setup-x64.exe.sha256)
+**[下载 Windows 11 x64 一键安装包](https://github.com/pan0001/TOKENER-Three/releases/download/v3.5.6.9/TOKENER-Three-3.5.6.9-Setup-x64.exe)**　·　[版本说明](https://github.com/pan0001/TOKENER-Three/releases/tag/v3.5.6.9)　·　[SHA-256 校验文件](https://github.com/pan0001/TOKENER-Three/releases/download/v3.5.6.9/TOKENER-Three-3.5.6.9-Setup-x64.exe.sha256)
 
 这是基于 [Pengluxin/TOKENER](https://github.com/Pengluxin/TOKENER/tree/e4a2f8013244400ae9e4ba058f3bc709922134104974ee63afcbbc3c59760af7/01-Repository) 的独立社区版本，保留上游 [MIT 许可](LICENSE)。三环版与原版共用偏好设置和隐私选择，一次运行其中一个版本。安装时可以保留原版。
 
 ## Windows 一键安装
 
-当前版本为 3.5.6.8，安装包约 25 MB。无需预装原版 TOKENER、Git 或编译器。
+当前版本为 3.5.6.9，安装包约 25 MB。无需预装原版 TOKENER、Git 或编译器。
 
 双击安装包，点「立即安装」。默认安装到当前用户的 `%LOCALAPPDATA%\Programs\TOKENER-Three`，建立开始菜单快捷方式并运行。首次安装默认随 Windows 登录启动，可以取消勾选。升级沿用已有的启动选择、偏好和缓存。运行中的 TOKENER 会先退出，原版程序文件保留。首次使用仍需确认应用内的协议。安装包不包含任何个人登录状态，需在本机登录相应的客户端。
 
@@ -20,7 +20,7 @@
 安装包未使用代码签名证书。可将下列命令的结果与同一发布页的 `.sha256` 文件比对。
 
 ~~~powershell
-Get-FileHash -Algorithm SHA256 .\TOKENER-Three-3.5.6.8-Setup-x64.exe
+Get-FileHash -Algorithm SHA256 .\TOKENER-Three-3.5.6.9-Setup-x64.exe
 ~~~
 
 ## 使用
@@ -38,6 +38,10 @@ Get-FileHash -Algorithm SHA256 .\TOKENER-Three-3.5.6.8-Setup-x64.exe
 实心进度表示剩余，底色表示已用。虚线和「—」表示没有有效数据。已用 0% 会显示剩余 100%。估算值只在详情显示。
 
 ## 后台刷新
+
+Codex 以官方返回的百分比为准。将鼠标悬停在任务栏圆环上，可查看最近一次成功核对的时间。如果时间在前进而剩余仍为 100%，说明最新读数仍为 100%。接口只返回整数时，少量用量可能尚未反映到数字上。
+
+Codex 按两次查询的开始时间计算间隔。新周期开始后的前 15 分钟，若该周期仍剩余 100%，每 15 秒核对一次。首次出现消耗后恢复常规间隔。账户和额度请求各自最多等待 12 秒。超时或连接中断导致未收到答复时，首次等待 5 秒再试，连续失败逐步延长到 60 秒。服务端明确报错、限流或要求登录时仍保留较长退避。
 
 各服务独立计时。连续 10 分钟未看到用量变化且没有查看该服务面板后，Gemini 的常规检查间隔延长到 10 分钟，Claude 本地额度检查间隔延长到 2 分钟，Codex 有有效在线读数时将所选间隔加倍，最长 2 分钟。打开对应面板、手动刷新或检测到用量变化后恢复正常频率。开启对应服务的预算提醒并设置预算，或进行专注计时，也会保持正常频率。已知额度重置时间优先。Google 查询子进程默认使用两个 Go 逻辑处理器，将 Go 运行时软内存目标设为 88 MiB、垃圾回收目标比例设为 45%。只在子进程启动时补充缺失的 GOMAXPROCS、GOMEMLIMIT 和 GOGC，沿用已有环境变量。整个进程的内存可能高于软目标。
 
